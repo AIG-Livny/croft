@@ -18,6 +18,18 @@ pub enum GitMark {
     Deleted { staged: bool },
 }
 
+impl GitMark {
+    /// Whether the mark came from the staged (HEAD -> index) pass rather
+    /// than the unstaged (index -> working tree) one.
+    pub fn is_staged(self) -> bool {
+        match self {
+            GitMark::Added { staged }
+            | GitMark::Modified { staged }
+            | GitMark::Deleted { staged } => staged,
+        }
+    }
+}
+
 /// What the inline blame says of the cursor's line (#1556).
 #[derive(Clone, Copy, Debug)]
 pub enum LineBlame<'a> {
@@ -812,7 +824,10 @@ impl Editor {
     /// Recompute the per-line git marks from the cached HEAD and index baselines
     /// if the buffer has changed since they were last built. Runs a two-level
     /// diff: working tree vs index (unstaged marks, vivid colours) then index
-    /// vs HEAD (staged marks, dimmer colours), matching VS Code's gutter.
+    /// vs HEAD (staged marks, dimmer colours), matching VS Code's gutter. The
+    /// staged pass reports the index's line numbers, so its marks are carried
+    /// onto the buffer lines through the first pass's mapping — the two agree
+    /// only when nothing was inserted or removed between them.
     /// Cheap no-op when the `edit_seq` is unchanged, so the render loop can
     /// call it every frame.
     pub(super) fn refresh_git_marks(&mut self) {
@@ -823,10 +838,26 @@ impl Editor {
         self.git_marks_seq = self.edit_seq;
         self.git_marks.clear();
 
-        // 1. Working tree vs index: vivid (unstaged) marks.
-        if let Some(index) = self.git_index_lines.as_ref() {
-            let index: Vec<&str> = index.iter().collect();
-            let rows = crate::diff::build_diff_rows(&index, &self.lines);
+        // Without an index read yet there is nothing to stage against, and the
+        // index's content is HEAD's until one lands: diffing the buffer
+        // against HEAD keeps the bars rather than blanking the gutter.
+        let base_src = self
+            .git_index_lines
+            .as_ref()
+            .or(self.git_head_lines.as_ref());
+
+        // 1. Index vs working tree: vivid (unstaged) marks.
+        //
+        // `base_to_buffer` records which buffer line each base line became.
+        // The staged pass works in the index's own line numbers, and this is
+        // how its marks find the lines they belong to. A base line the buffer
+        // dropped takes the line that followed it, where its `Deleted` bar
+        // sits.
+        let mut base_to_buffer: Vec<Option<usize>> = Vec::new();
+        if let Some(base) = base_src {
+            let base: Vec<&str> = base.iter().collect();
+            let rows = crate::diff::build_diff_rows(&base, &self.lines);
+            base_to_buffer.resize(base.len(), None);
             let mut pending_delete = false;
             for row in &rows {
                 match *row {
@@ -834,12 +865,18 @@ impl Editor {
                         self.git_marks.insert(right, GitMark::Added { staged: false });
                         pending_delete = false;
                     }
-                    DiffRow::Replaced { right, .. } => {
+                    DiffRow::Replaced { left, right } => {
+                        if let Some(slot) = base_to_buffer.get_mut(left) {
+                            *slot = Some(right);
+                        }
                         self.git_marks.insert(right, GitMark::Modified { staged: false });
                         pending_delete = false;
                     }
                     DiffRow::Removed { .. } => pending_delete = true,
-                    DiffRow::Equal { right, .. } => {
+                    DiffRow::Equal { left, right } => {
+                        if let Some(slot) = base_to_buffer.get_mut(left) {
+                            *slot = Some(right);
+                        }
                         if pending_delete {
                             self.git_marks.insert(right, GitMark::Deleted { staged: false });
                             pending_delete = false;
@@ -852,33 +889,50 @@ impl Editor {
                     .entry(self.lines.len() - 1)
                     .or_insert(GitMark::Deleted { staged: false });
             }
+            let mut after = (!self.lines.is_empty()).then(|| self.lines.len() - 1);
+            for slot in base_to_buffer.iter_mut().rev() {
+                match slot {
+                    Some(_) => after = *slot,
+                    None => *slot = after,
+                }
+            }
         }
 
-        // 2. Index vs HEAD: dimmer (staged) marks. Only inserts when the
-        //    line already has no unstaged mark, so staged marks never
-        //    overwrite vivid unstaged ones.
-        let Some(head) = self.git_head_lines.as_ref() else {
+        // 2. HEAD vs the index: dimmer (staged) marks. Only inserted where the
+        //    line carries no vivid one, so a staged change the user then
+        //    edited reads as unstaged. The marks are moved through
+        //    `base_to_buffer` rather than used raw: staging one of two changes
+        //    leaves the other one moving every index line below it, and raw
+        //    indices put a staged bar a line off — beside a line that never
+        //    changed at all.
+        let (Some(head), Some(index)) =
+            (self.git_head_lines.as_ref(), self.git_index_lines.as_ref())
+        else {
             return;
         };
-        let index_base = self.git_index_lines.as_ref().unwrap_or(self.git_head_lines.as_ref().unwrap());
-        let base: Vec<&str> = index_base.iter().collect();
         let head: Vec<&str> = head.iter().collect();
-        let rows = crate::diff::build_diff_rows(&head, &base);
+        let index: Vec<&str> = index.iter().collect();
+        let rows = crate::diff::build_diff_rows(&head, &index);
+        let mut put = |line: usize, mark: GitMark| {
+            if let Some(Some(line)) = base_to_buffer.get(line).copied() {
+                self.git_marks.entry(line).or_insert(mark);
+            }
+        };
         let mut pending_delete = false;
         for row in &rows {
             match *row {
                 DiffRow::Added { right } => {
-                    self.git_marks.entry(right).or_insert(GitMark::Added { staged: true });
+                    put(right, GitMark::Added { staged: true });
                     pending_delete = false;
                 }
                 DiffRow::Replaced { right, .. } => {
-                    self.git_marks.entry(right).or_insert(GitMark::Modified { staged: true });
+                    put(right, GitMark::Modified { staged: true });
                     pending_delete = false;
                 }
                 DiffRow::Removed { .. } => pending_delete = true,
                 DiffRow::Equal { right, .. } => {
                     if pending_delete {
-                        self.git_marks.entry(right).or_insert(GitMark::Deleted { staged: true });
+                        put(right, GitMark::Deleted { staged: true });
                         pending_delete = false;
                     }
                 }
@@ -1088,6 +1142,26 @@ impl Editor {
     pub fn current_git_mark_at(&mut self, line: usize) -> Option<GitMark> {
         self.refresh_git_marks();
         self.git_mark_at(line)
+    }
+
+    /// The buffer line under `(col, row)`, but only when the press lands on
+    /// the git change bar's own column — the cell right of the gutter spacer
+    /// where `paint_row_gutter` draws the mark. Bar clicks open the hunk
+    /// peek; every other gutter column keeps its existing behaviour.
+    pub fn git_bar_line_at(&self, col: u16, row: u16) -> Option<usize> {
+        if self.last_gutter_width == 0 || col != self.last_inner.x + self.last_gutter_width {
+            return None;
+        }
+        self.gutter_line_at(col, row)
+    }
+
+    /// The viewport screen row painting buffer `line`, fold- and wrap-aware
+    /// through the same map `gutter_line_at` reads backwards; `None` when
+    /// the line is scrolled out of view or folded away.
+    pub fn line_view_row(&self, line: usize) -> Option<u16> {
+        (0..usize::from(self.last_inner.height))
+            .find(|&vis| self.text_row(vis).is_some_and(|(l, _, _)| l == line))
+            .map(|vis| self.last_inner.y + vis as u16)
     }
 
     /// The number the gutter shows for `line` (#1576), `None` for none: its

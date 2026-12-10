@@ -1951,6 +1951,36 @@ fn git_gutter_marks_added_modified_and_deleted_lines() {
     assert_eq!(e.git_mark_at(3), Some(GitMark::Deleted { staged: false }));
 }
 
+/// Staging one of two changes used to leave the staged bar a line off. The
+/// staged pass counts lines in the index, and an unstaged deletion above the
+/// staged one moves every index line below onto its successor — so an
+/// unchanged line wore the dark-green `Added` bar, and the line that was
+/// actually staged wore nothing.
+#[test]
+fn a_staged_mark_follows_its_line_rather_than_its_index_number() {
+    let mut e = editor_with("a\nc\nINSERT\nd\ne\nf\ng");
+    let p = PathBuf::from("f.rs");
+    e.set_git_head_lines(p.clone(), head(&["a", "b", "c", "d", "e", "f", "g"]));
+    // The index holds a staged insertion of `INSERT` after `c`; above it, the
+    // buffer deleted `b`.
+    e.set_git_index_lines(p, head(&["a", "b", "c", "INSERT", "d", "e", "f", "g"]));
+    e.refresh_git_marks();
+    assert_eq!(
+        e.git_mark_at(2),
+        Some(GitMark::Added { staged: true }),
+        "the staged line carries its own bar"
+    );
+    assert_eq!(
+        e.git_mark_at(3),
+        None,
+        "the line the index number pointed at stays clean"
+    );
+    assert_eq!(
+        e.git_mark_at(1),
+        Some(GitMark::Deleted { staged: false }),
+        "the unstaged deletion still marks its boundary"
+    );
+}
 #[test]
 fn git_gutter_no_baseline_means_no_marks() {
     let mut e = editor_with("a\nb\nc");

@@ -65,6 +65,46 @@ fn git_gutter_baselines_are_fetched_for_inactive_split_groups() {
     }
 }
 
+/// #3125 review: a tab on a file outside any repository must still get BOTH
+/// gutter markers (HEAD and index). Skipping it instead leaves the "nothing
+/// is stale" idle pass permanently false, and every tick re-reads HEAD and
+/// the index for the repo tabs beside it.
+#[test]
+fn a_file_outside_any_repo_still_gets_both_gutter_markers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    let f = root.join("seed.txt");
+    std::fs::write(&f, "one\ntwo\n").unwrap();
+    for args in [vec!["add", "."], vec!["commit", "-m", "init", "--quiet"]] {
+        let _ = git_succeeds(root, &args);
+    }
+    let loose = tempfile::tempdir().unwrap();
+    let outside = loose.path().join("loose.txt");
+    std::fs::write(&outside, "x\n").unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor.open_pinned(&outside).unwrap();
+    app.sync_git_gutters();
+    let tab = app
+        .editor
+        .iter_tabs()
+        .find(|e| e.path.as_deref() == Some(outside.as_path()))
+        .expect("the loose file is open");
+    assert_eq!(
+        tab.git_baseline_for.as_deref(),
+        Some(outside.as_path()),
+        "the HEAD marker must update even with no repo, or the idle pass never holds"
+    );
+    assert_eq!(
+        tab.git_index_for.as_deref(),
+        Some(outside.as_path()),
+        "the index marker likewise"
+    );
+    assert_eq!(tab.git_head_lines, None);
+    assert_eq!(tab.git_index_lines, None);
+}
+
 #[test]
 fn clicking_an_scm_entry_below_a_stale_tree_last_area_still_selects_and_opens() {
     // User report: after the Source Control list got long enough to
@@ -1532,6 +1572,115 @@ fn an_unchanged_line_has_no_hunk_and_a_clean_file_no_next_change() {
     app.handle_key(key(KeyCode::F(7), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.editor.cursor_row, 0);
+}
+
+/// #3125 review: a staged insertion of Z, then Z taken back off the disk
+/// and F added at the end unstaged. The bar at B marks the unstaged
+/// deletion of Z, but HEAD and the disk agree on B — a HEAD-vs-disk patch
+/// cannot express it, and the old code picked the NEXT change (F) and
+/// reverted that instead. Refuse, and leave F and the index alone.
+#[test]
+fn hunk_actions_in_the_editor_refuse_a_bar_that_head_and_disk_agree_on() {
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("letters.txt");
+    std::fs::write(&f, "A\nB\nC\nD\nE\n").unwrap();
+    git_ok(root, &["add", "letters.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "letters"]);
+    // Stage an insertion of Z after A...
+    std::fs::write(&f, "A\nZ\nB\nC\nD\nE\n").unwrap();
+    git_ok(root, &["add", "letters.txt"]);
+    // ...then take Z back off the disk and add F at the end, unstaged.
+    std::fs::write(&f, "A\nB\nC\nD\nE\nF\n").unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.sync_git_gutters();
+    // The bar at B (row 1) marks the unstaged deletion of Z.
+    assert!(
+        matches!(
+            app.editor.current_git_mark_at(1),
+            Some(crate::widgets::editor::GitMark::Deleted { staged: false })
+        ),
+        "the fixture must put an unstaged deletion bar on B"
+    );
+    app.editor.cursor_row = 1;
+    app.run_command(crate::widgets::command_palette::Command::RevertHunk);
+    assert!(app.pending_revert_hunk.is_none(), "{}", app.status);
+    assert!(app.status.contains("against HEAD"), "{}", app.status);
+    let disk = std::fs::read_to_string(&f).unwrap();
+    assert!(disk.contains("F\n"), "F must survive: {disk}");
+    let staged = git_stdout(root, &["diff", "--cached"]);
+    assert!(staged.contains("+Z"), "Z must stay staged: {staged}");
+}
+
+/// #3125 review round 2: a deletion at end of file has no line after the
+/// run, so its bar (and the caret) sits on the file's last line with the
+/// Removed row just BELOW — the action must still reach it, not refuse.
+#[test]
+fn stage_hunk_in_the_editor_reaches_a_deletion_at_end_of_file() {
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("letters.txt");
+    std::fs::write(&f, "A\nB\nC\n").unwrap();
+    git_ok(root, &["add", "letters.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "letters"]);
+    // Delete the last line, unstaged; its bar sits on B (row 1).
+    std::fs::write(&f, "A\nB\n").unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.sync_git_gutters();
+    assert!(
+        matches!(
+            app.editor.current_git_mark_at(1),
+            Some(crate::widgets::editor::GitMark::Deleted { staged: false })
+        ),
+        "the fixture must put the deletion bar on the last line"
+    );
+    app.editor.cursor_row = 1;
+    app.run_command(crate::widgets::command_palette::Command::StageHunk);
+    let staged = git_stdout(root, &["diff", "--cached"]);
+    assert!(staged.contains("-C"), "{staged}\n{}", app.status);
+}
+
+/// The staged form likewise: unstage reaches a staged deletion at end of
+/// file through the editor tab's bar.
+#[test]
+fn unstage_hunk_in_the_editor_reaches_a_staged_deletion_at_end_of_file() {
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("letters.txt");
+    std::fs::write(&f, "A\nB\nC\n").unwrap();
+    git_ok(root, &["add", "letters.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "letters"]);
+    // Delete the last line and stage it; the dim bar sits on B (row 1).
+    std::fs::write(&f, "A\nB\n").unwrap();
+    git_ok(root, &["add", "letters.txt"]);
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.sync_git_gutters();
+    assert!(
+        matches!(
+            app.editor.current_git_mark_at(1),
+            Some(crate::widgets::editor::GitMark::Deleted { staged: true })
+        ),
+        "the fixture must put a staged deletion bar on the last line"
+    );
+    app.editor.cursor_row = 1;
+    app.run_command(crate::widgets::command_palette::Command::UnstageHunk);
+    let staged = git_stdout(root, &["diff", "--cached"]);
+    assert!(
+        staged.is_empty(),
+        "the staged deletion must unstage: [{staged}]\n{}",
+        app.status
+    );
+    let unstaged = git_stdout(root, &["diff", "--name-only"]);
+    assert!(
+        unstaged.contains("letters.txt"),
+        "and reappear as unstaged: {unstaged}"
+    );
 }
 
 #[test]
@@ -6774,7 +6923,7 @@ fn scrubbing_shows_the_file_at_each_commit_and_its_changes() {
     assert_eq!(view.lines, vec!["v1", "v2", "v3"]);
     assert_eq!(
         view.git_mark_at(2),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
     assert_eq!(view.git_mark_at(1), None, "unchanged in that commit");
     assert!(app.handle_scrubber_key(KeyCode::Left), "one older");
@@ -6783,7 +6932,7 @@ fn scrubbing_shows_the_file_at_each_commit_and_its_changes() {
     assert_eq!(view.lines, vec!["v1", "v2"]);
     assert_eq!(
         view.git_mark_at(1),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
     assert!(app.handle_scrubber_key(KeyCode::Left), "the root commit");
     settle_scrub_view(&mut app);
@@ -6791,7 +6940,7 @@ fn scrubbing_shows_the_file_at_each_commit_and_its_changes() {
     assert_eq!(view.lines, vec!["v1"]);
     assert_eq!(
         view.git_mark_at(0),
-        Some(crate::widgets::editor::GitMark::Added),
+        Some(crate::widgets::editor::GitMark::Added { staged: false }),
         "a root commit adds every line"
     );
     // Painted in place of the live buffer.
@@ -6871,7 +7020,7 @@ fn scrubbing_follows_a_renamed_file_back_past_the_rename() {
     assert_eq!(view.lines, lines_of(texts[1]), "v2 shows old.py's text");
     assert_eq!(
         view.git_mark_at(4),
-        Some(crate::widgets::editor::GitMark::Added),
+        Some(crate::widgets::editor::GitMark::Added { staged: false }),
         "v2's own change is marked against v1 in old.py"
     );
     assert_eq!(view.git_mark_at(0), None);

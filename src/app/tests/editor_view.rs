@@ -2354,7 +2354,7 @@ fn a_windows_1252_file_gets_gutter_marks_after_reopen_with_encoding() {
     draw(&mut app, 100, 30);
     assert_eq!(
         app.editor.git_mark_at(3),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
     assert_eq!(app.editor.git_mark_at(1), None);
 }
@@ -2375,7 +2375,7 @@ fn a_utf16_file_gets_gutter_marks() {
     draw(&mut app, 100, 30);
     assert_eq!(
         app.editor.git_mark_at(2),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
 }
 

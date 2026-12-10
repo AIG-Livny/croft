@@ -3860,15 +3860,24 @@ impl App {
         }
     }
 
-    /// Context for an editor-tab hunk action.
+    /// Context for an editor-tab hunk action at the caret.
     fn editor_hunk_context_at_caret(&mut self) -> Result<EditorHunkContext, &'static str> {
+        let row = self.editor.cursor_row;
+        self.editor_hunk_context_at(row)
+    }
+
+    /// Context for an editor-tab hunk action on `line`: the HEAD / disk pair
+    /// decoded the way the tab decodes it, the hunk range covering `line`,
+    /// and the repository-relative path `git apply` wants. Shared by the
+    /// caret commands and the change-bar peek, which acts on the clicked
+    /// line instead of the caret's.
+    fn editor_hunk_context_at(&mut self, row: usize) -> Result<EditorHunkContext, &'static str> {
         let Some(path) = self.editor.path.clone() else {
             return Err("Hunk actions need a file in a git repository");
         };
         if self.editor.dirty {
             return Err("Save the file first: hunk actions apply to the file on disk");
         }
-        let row = self.editor.cursor_row;
         let Some(mark) = self.editor.current_git_mark_at(row) else {
             return Err("No change at the cursor");
         };
@@ -3914,6 +3923,7 @@ impl App {
             abs: path,
             diff: Box::new(data),
             range,
+            anchor: at,
         })
     }
 
@@ -3932,9 +3942,36 @@ impl App {
         let Some(pr) = self.pending_revert_hunk.take() else {
             return;
         };
-        match crate::git::apply_patch(&self.scm_root(), &pr.patch, pr.encoding, false, true) {
+        // The hunk a peek may have been showing is gone; retire it.
+        self.hunk_peek = None;
+        self.revert_hunk_patch(&pr.rel_path, &pr.patch, pr.encoding);
+    }
+
+    /// Revert the hunk under the caret with no confirm popup in the way. The
+    /// peek's `↩` runs this: a button the pointer is already on is a
+    /// deliberate click, and the peek retires on the way out. The `Revert
+    /// Hunk` command keeps its `y`, which asks because a keystroke is not
+    /// aimed at anything.
+    fn revert_hunk_at_caret_now(&mut self) {
+        let Some((rel_path, patch, encoding)) = self.diff_hunk_patch_at_caret() else {
+            return;
+        };
+        self.revert_hunk_patch(&rel_path, &patch, encoding);
+    }
+
+    /// The revert itself: `git apply -R` of one hunk's patch, then the
+    /// refresh that makes the file, its gutter and any open diff view agree
+    /// with the new bytes. `encoding` names what the patch is re-encoded in
+    /// before `git apply` sees it (see `apply_patch`).
+    fn revert_hunk_patch(
+        &mut self,
+        rel_path: &str,
+        patch: &str,
+        encoding: &'static encoding_rs::Encoding,
+    ) {
+        match crate::git::apply_patch(&self.scm_root(), patch, encoding, false, true) {
             Ok(_) => {
-                self.status = format!("Reverted hunk in {}", pr.rel_path);
+                self.status = format!("Reverted hunk in {rel_path}");
                 self.refresh_after_hunk_op();
                 // Reverted from an editor tab (#1352): show the restored text
                 // now rather than on the next file-system sweep.
@@ -3969,6 +4006,207 @@ impl App {
 
     pub fn cancel_pending_revert_hunk(&mut self) {
         self.pending_revert_hunk = None;
+    }
+
+    /// What a left-press on the git change bar does: open the hunk peek on
+    /// the file's change set, centred on that mark's hunk — VS Code's inline
+    /// change peek — or retire it when the same bar is clicked twice. `true`
+    /// when the press was the peek's, so the caret is not also placed under
+    /// the bar.
+    pub(super) fn hunk_peek_click(&mut self, col: u16, row: u16) -> bool {
+        use crate::diff::DiffRow;
+        use crate::widgets::editor::GitMark;
+        use crate::widgets::hunk_peek::{HunkPeek, PeekLine};
+        let Some(line) = self.editor.git_bar_line_at(col, row) else {
+            return false;
+        };
+        let Some(mark) = self.editor.current_git_mark_at(line) else {
+            return false;
+        };
+        if self.hunk_peek.as_ref().is_some_and(|p| {
+            p.line == line && self.editor.path.as_deref() == Some(p.path.as_path())
+        }) {
+            self.hunk_peek = None;
+            return true;
+        }
+        let ctx = match self.editor_hunk_context_at(line) {
+            Ok(ctx) => ctx,
+            Err(msg) => {
+                self.status = msg.to_string();
+                return true;
+            }
+        };
+        // The whole change set, so the wheel moves between hunks while the
+        // reader is looking at one of them and the peek stays on the file
+        // that owns the clicked bar. A run of unchanged rows longer than the
+        // context a hunk needs collapses into one fold marker: the peek then
+        // costs the changes it shows rather than the file's size, and a jump
+        // from hunk to hunk says so out loud.
+        const CTX_ROWS: usize = 3;
+        let changed: Vec<usize> = ctx
+            .diff
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !matches!(r, DiffRow::Equal { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let (from, to) = match (changed.first(), changed.last()) {
+            (Some(first), Some(last)) => (
+                first.saturating_sub(CTX_ROWS),
+                (last + CTX_ROWS + 1).min(ctx.diff.rows.len()),
+            ),
+            _ => return true,
+        };
+        let mut lines: Vec<PeekLine> = Vec::new();
+        // Which `ctx.diff.rows` row each painted line came from — none for a
+        // fold marker — so the body can open on the one the bar clicked.
+        let mut src: Vec<Option<usize>> = Vec::new();
+        let mut next = 0usize;
+        let mut folded = 0usize;
+        for i in from..to {
+            while changed[next] < i.saturating_sub(CTX_ROWS) {
+                next += 1;
+            }
+            if changed[next] > i + CTX_ROWS {
+                folded += 1;
+                continue;
+            }
+            if folded > 0 {
+                lines.push(PeekLine::folded(folded));
+                src.push(None);
+                folded = 0;
+            }
+            let from_row = lines.len();
+            match ctx.diff.rows[i] {
+                DiffRow::Equal { left, right } => lines.push(PeekLine::context(
+                    ctx.diff.right_lines[right].clone(),
+                    left,
+                    right,
+                )),
+                DiffRow::Removed { left } => lines.push(PeekLine::removed(
+                    ctx.diff.left_lines[left].clone(),
+                    None,
+                    left,
+                )),
+                DiffRow::Added { right } => lines.push(PeekLine::added(
+                    ctx.diff.right_lines[right].clone(),
+                    None,
+                    right,
+                )),
+                DiffRow::Replaced { left, right } => {
+                    // One row each side, and the characters that differ
+                    // marked on both — what the diff tab calls its inline
+                    // change. Two lines with nothing left in common leave it
+                    // to the row's band, exactly as there.
+                    let l = ctx.diff.left_lines[left].clone();
+                    let r = ctx.diff.right_lines[right].clone();
+                    match crate::diff::changed_char_ranges(&l, &r) {
+                        Some((lrange, rrange)) => {
+                            lines.push(PeekLine::removed(l, Some(lrange), left));
+                            lines.push(PeekLine::added(r, Some(rrange), right));
+                        }
+                        None => {
+                            lines.push(PeekLine::removed(l, None, left));
+                            lines.push(PeekLine::added(r, None, right));
+                        }
+                    }
+                }
+            }
+            // `src` follows the lines rather than the rows they came from,
+            // since a `Replaced` row paints two of them.
+            src.extend((from_row..lines.len()).map(|_| Some(i)));
+        }
+        if folded > 0 {
+            lines.push(PeekLine::folded(folded));
+        }
+        let focus = src
+            .iter()
+            .position(|row| row.is_some_and(|row| row >= ctx.anchor))
+            .unwrap_or_default();
+        let (what, staged) = match mark {
+            GitMark::Added { staged } => ("added", staged),
+            GitMark::Modified { staged } => ("changed", staged),
+            GitMark::Deleted { staged } => ("deleted", staged),
+        };
+        let inner = self.editor.last_inner;
+        let anchor = (
+            inner.x + self.editor.last_gutter_width,
+            self.editor
+                .line_view_row(line)
+                .unwrap_or_else(|| inner.y + inner.height / 2),
+        );
+        self.hunk_peek = Some(HunkPeek::new(
+            ctx.abs.clone(),
+            line,
+            format!("{}: {what} \u{b7} line {}", ctx.rel, line + 1),
+            lines,
+            focus,
+            staged,
+            anchor,
+        ));
+        true
+    }
+
+    /// Mouse over the hunk peek: `✕` closes, `↩` reverts the peeked hunk on
+    /// the spot, `+` runs the very staging the keyboard command runs (both
+    /// for the peek's line, caret moved there so the shared machinery
+    /// resolves the same hunk), a press elsewhere retires the peek and is
+    /// swallowed so it never also moves the caret, and the wheel scrolls the
+    /// body. `true` when the event was the peek's.
+    pub(super) fn handle_hunk_peek_mouse(
+        &mut self,
+        kind: ratatui::crossterm::event::MouseEventKind,
+        col: u16,
+        row: u16,
+    ) -> bool {
+        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+        let Some(peek) = self.hunk_peek.as_ref() else {
+            return false;
+        };
+        let inside = super::rect_contains(peek.last_area, col, row);
+        let (stage, revert, close, line) =
+            (peek.btn_stage, peek.btn_revert, peek.btn_close, peek.line);
+        match kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !inside {
+                    self.hunk_peek = None;
+                    return true;
+                }
+                if super::rect_contains(close, col, row) {
+                    self.hunk_peek = None;
+                } else if super::rect_contains(revert, col, row) {
+                    self.hunk_peek = None;
+                    self.editor.cursor_row = line;
+                    self.editor.cursor_col = 0;
+                    self.revert_hunk_at_caret_now();
+                } else if super::rect_contains(stage, col, row) {
+                    // Retiring the peek on stage is what VS Code does, and it
+                    // sidesteps re-deriving a half-staged mark.
+                    self.hunk_peek = None;
+                    self.editor.cursor_row = line;
+                    self.editor.cursor_col = 0;
+                    self.stage_hunk_at_caret();
+                }
+                true
+            }
+            MouseEventKind::ScrollDown if inside => {
+                if let Some(peek) = self.hunk_peek.as_mut() {
+                    peek.scroll_by(3);
+                }
+                true
+            }
+            MouseEventKind::ScrollUp if inside => {
+                if let Some(peek) = self.hunk_peek.as_mut() {
+                    peek.scroll_by(-3);
+                }
+                true
+            }
+            // A press on the peek's body is the peek's; a right-click
+            // elsewhere still opens the menus under it.
+            MouseEventKind::Down(_) => inside,
+            _ => false,
+        }
     }
 
     pub(super) fn refresh_after_hunk_op(&mut self) {
@@ -5011,6 +5249,9 @@ struct EditorHunkContext {
     abs: PathBuf,
     diff: Box<crate::widgets::diff::DiffData>,
     range: (usize, usize),
+    /// The row the context was asked for: the caret's, or the change bar the
+    /// pointer clicked.
+    anchor: usize,
 }
 
 fn enclosing_change_run(rows: &[crate::diff::DiffRow], (lo, hi): (usize, usize)) -> (usize, usize) {

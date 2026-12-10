@@ -169,6 +169,32 @@ struct DiffInks {
     legible: Option<crate::theme::Tones>,
 }
 
+/// The diff fills a small hunk preview paints: the dark band a removed or
+/// added row wears, and the brighter fill of the characters inside it that
+/// actually changed. Derived from the diff views' own `DiffInks`, so a peek
+/// over a change bar and the diff tab speak one colour language.
+pub(crate) struct DiffTints {
+    pub(crate) removed_bg: Color,
+    pub(crate) added_bg: Color,
+    pub(crate) intraline_removed: Color,
+    pub(crate) intraline_added: Color,
+    /// The ink of a diff's own gutter — its line numbers, where a hunk
+    /// preview shows them.
+    pub(crate) gutter_fg: Color,
+}
+
+/// `DiffTints` for `theme`.
+pub(crate) fn diff_tints(theme: crate::theme::Theme) -> DiffTints {
+    let inks = diff_view::diff_inks(theme);
+    DiffTints {
+        removed_bg: inks.removed_bg,
+        added_bg: inks.added_bg,
+        intraline_removed: inks.intraline_removed,
+        intraline_added: inks.intraline_added,
+        gutter_fg: inks.gutter_fg,
+    }
+}
+
 /// Coarse classification of the most recent edit, used so consecutive
 /// `InsertChar` (or `MultiInsertChar`) ops coalesce into a single undo step
 /// (typing burst) but any other edit kind always opens a new step.

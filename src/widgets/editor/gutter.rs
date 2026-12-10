@@ -3,17 +3,19 @@
 
 use super::*;
 
-/// How a buffer line differs from its committed (HEAD) version, for the git
-/// gutter. The colour carries the meaning, exactly like VS Code's gutter:
+/// How a buffer line differs from HEAD or the index, for the git gutter.
+/// The colour carries the meaning, exactly like VS Code's gutter:
 /// green added, blue modified, red where lines were deleted.
+/// The `staged` flag distinguishes index-vs-HEAD marks (dimmer colours)
+/// from working-tree-vs-index marks (vivid colours).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GitMark {
-    Added,
-    Modified,
+    Added { staged: bool },
+    Modified { staged: bool },
     /// One or more lines were removed just above this surviving line (or at
     /// end of file, on the last line). VS Code paints a triangle here; the
     /// gutter shows a red bar on the boundary line.
-    Deleted,
+    Deleted { staged: bool },
 }
 
 /// What the inline blame says of the cursor's line (#1556).
@@ -692,6 +694,16 @@ impl Editor {
         self.git_marks_seq = u64::MAX;
     }
 
+    /// Install (or clear) the git-gutter index (staged) baseline for `path`.
+    /// The app calls this once per file with the index version's lines;
+    /// `None` means untracked / not in the index. Forces the per-line marks
+    /// to recompute on the next render.
+    pub fn set_git_index_lines(&mut self, path: PathBuf, index: Option<PackedLines>) {
+        self.git_baseline_for = Some(path);
+        self.git_index_lines = index;
+        self.git_marks_seq = u64::MAX;
+    }
+
     /// Install (or clear) per-line git blame for `path`. The app fetches this
     /// off-thread once per file and after HEAD moves.
     pub fn set_blame(&mut self, path: PathBuf, blame: Option<crate::git::Blame>) {
@@ -765,7 +777,7 @@ impl Editor {
         // edit while `blame` is only refetched per file / HEAD change).
         if matches!(
             self.git_mark_at(self.cursor_row),
-            Some(GitMark::Added | GitMark::Modified)
+            Some(GitMark::Added { staged: _ } | GitMark::Modified { staged: _ })
         ) {
             return Some(LineBlame::Uncommitted);
         }
@@ -797,9 +809,12 @@ impl Editor {
             .map(|(_, _, hash)| hash.as_str())
     }
 
-    /// Recompute the per-line git marks from the cached HEAD baseline if the
-    /// buffer has changed since they were last built. Cheap no-op when the
-    /// `edit_seq` is unchanged, so the render loop can call it every frame.
+    /// Recompute the per-line git marks from the cached HEAD and index baselines
+    /// if the buffer has changed since they were last built. Runs a two-level
+    /// diff: working tree vs index (unstaged marks, vivid colours) then index
+    /// vs HEAD (staged marks, dimmer colours), matching VS Code's gutter.
+    /// Cheap no-op when the `edit_seq` is unchanged, so the render loop can
+    /// call it every frame.
     pub(super) fn refresh_git_marks(&mut self) {
         use crate::diff::DiffRow;
         if self.git_marks_seq == self.edit_seq {
@@ -807,40 +822,72 @@ impl Editor {
         }
         self.git_marks_seq = self.edit_seq;
         self.git_marks.clear();
+
+        // 1. Working tree vs index: vivid (unstaged) marks.
+        if let Some(index) = self.git_index_lines.as_ref() {
+            let index: Vec<&str> = index.iter().collect();
+            let rows = crate::diff::build_diff_rows(&index, &self.lines);
+            let mut pending_delete = false;
+            for row in &rows {
+                match *row {
+                    DiffRow::Added { right } => {
+                        self.git_marks.insert(right, GitMark::Added { staged: false });
+                        pending_delete = false;
+                    }
+                    DiffRow::Replaced { right, .. } => {
+                        self.git_marks.insert(right, GitMark::Modified { staged: false });
+                        pending_delete = false;
+                    }
+                    DiffRow::Removed { .. } => pending_delete = true,
+                    DiffRow::Equal { right, .. } => {
+                        if pending_delete {
+                            self.git_marks.insert(right, GitMark::Deleted { staged: false });
+                            pending_delete = false;
+                        }
+                    }
+                }
+            }
+            if pending_delete && !self.lines.is_empty() {
+                self.git_marks
+                    .entry(self.lines.len() - 1)
+                    .or_insert(GitMark::Deleted { staged: false });
+            }
+        }
+
+        // 2. Index vs HEAD: dimmer (staged) marks. Only inserts when the
+        //    line already has no unstaged mark, so staged marks never
+        //    overwrite vivid unstaged ones.
         let Some(head) = self.git_head_lines.as_ref() else {
             return;
         };
-        // `build_diff_rows` pairs consecutive delete+insert into `Replaced`, so
-        // a bare `Removed` run is a real deletion: attach a `Deleted` marker to
-        // the next surviving line (the gutter's deletion boundary, VS Code-style).
+        let index_base = self.git_index_lines.as_ref().unwrap_or(self.git_head_lines.as_ref().unwrap());
+        let base: Vec<&str> = index_base.iter().collect();
         let head: Vec<&str> = head.iter().collect();
-        let rows = crate::diff::build_diff_rows(&head, &self.lines);
+        let rows = crate::diff::build_diff_rows(&head, &base);
         let mut pending_delete = false;
         for row in &rows {
             match *row {
                 DiffRow::Added { right } => {
-                    self.git_marks.insert(right, GitMark::Added);
+                    self.git_marks.entry(right).or_insert(GitMark::Added { staged: true });
                     pending_delete = false;
                 }
                 DiffRow::Replaced { right, .. } => {
-                    self.git_marks.insert(right, GitMark::Modified);
+                    self.git_marks.entry(right).or_insert(GitMark::Modified { staged: true });
                     pending_delete = false;
                 }
                 DiffRow::Removed { .. } => pending_delete = true,
                 DiffRow::Equal { right, .. } => {
                     if pending_delete {
-                        self.git_marks.insert(right, GitMark::Deleted);
+                        self.git_marks.entry(right).or_insert(GitMark::Deleted { staged: true });
                         pending_delete = false;
                     }
                 }
             }
         }
-        // A deletion at end of file has no surviving line after it: mark the
-        // last line so a trailing removal still shows.
         if pending_delete && !self.lines.is_empty() {
             self.git_marks
                 .entry(self.lines.len() - 1)
-                .or_insert(GitMark::Deleted);
+                .or_insert(GitMark::Deleted { staged: true });
         }
     }
 
@@ -963,9 +1010,9 @@ impl Editor {
             put(
                 line,
                 match mark {
-                    GitMark::Added => OverviewMark::GitAdded,
-                    GitMark::Modified => OverviewMark::GitModified,
-                    GitMark::Deleted => OverviewMark::GitDeleted,
+                    GitMark::Added { .. } => OverviewMark::GitAdded,
+                    GitMark::Modified { .. } => OverviewMark::GitModified,
+                    GitMark::Deleted { .. } => OverviewMark::GitDeleted,
                 },
             );
         }

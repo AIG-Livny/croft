@@ -5207,7 +5207,7 @@ fn scrubbing_steps_through_history_reuses_views_and_renders_git_marks() {
     assert_eq!(view.lines, vec!["v1", "v2", "v3"]);
     assert_eq!(
         view.git_mark_at(2),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
     assert_eq!(view.git_mark_at(1), None, "unchanged in that commit");
 
@@ -5217,7 +5217,7 @@ fn scrubbing_steps_through_history_reuses_views_and_renders_git_marks() {
     assert_eq!(view.lines, vec!["v1", "v2"]);
     assert_eq!(
         view.git_mark_at(1),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
 
     // Stepping back to HEAD reuses its finished view immediately.
@@ -5239,7 +5239,7 @@ fn scrubbing_steps_through_history_reuses_views_and_renders_git_marks() {
     assert_eq!(view.lines, vec!["v1"]);
     assert_eq!(
         view.git_mark_at(0),
-        Some(crate::widgets::editor::GitMark::Added),
+        Some(crate::widgets::editor::GitMark::Added { staged: false }),
         "a root commit adds every line"
     );
     let screen = draw_screen(&mut app, 120, 30);
@@ -5326,7 +5326,7 @@ fn scrubbing_follows_renames_names_old_path_and_marks_unborn_files() {
     assert_eq!(view.lines, lines_of(texts[1]), "v2 shows old.py's text");
     assert_eq!(
         view.git_mark_at(4),
-        Some(crate::widgets::editor::GitMark::Added),
+        Some(crate::widgets::editor::GitMark::Added { staged: false }),
         "v2's own change is marked against v1 in old.py"
     );
     assert_eq!(view.git_mark_at(0), None);

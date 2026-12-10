@@ -1760,12 +1760,12 @@ impl App {
     /// re-decodes the file (and re-encodes it on the next save).
     pub(super) fn open_status_encoding_menu(&mut self, col: u16, row: u16) {
         use encoding_rs::{
-            BIG5, EUC_JP, EUC_KR, GBK, KOI8_R, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251,
-            WINDOWS_1252,
+            BIG5, EUC_JP, EUC_KR, GBK, IBM866, KOI8_R, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE,
+            WINDOWS_1251, WINDOWS_1252,
         };
         let check = |on: bool| if on { "\u{2713} " } else { "  " };
         let cur = self.editor.encoding;
-        let encs: [&'static encoding_rs::Encoding; 11] = [
+        let encs: [&'static encoding_rs::Encoding; 12] = [
             UTF_8,
             UTF_16LE,
             UTF_16BE,
@@ -1777,6 +1777,7 @@ impl App {
             BIG5,
             EUC_KR,
             KOI8_R,
+            IBM866,
         ];
         let items = encs
             .iter()

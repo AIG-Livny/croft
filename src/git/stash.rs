@@ -174,8 +174,10 @@ pub fn list_stashes(root: &Path) -> Result<Vec<StashInfo>, String> {
 /// A stash's changes as a patch against the commit it was made on,
 /// untracked files included (`git stash show --stat --patch
 /// --include-untracked stash@{N}`), for View Stash (#1581).
-pub fn show_stash(root: &Path, index: usize) -> Result<String, String> {
-    diff_text(
+/// Bytes, for the reason `diff_staged` gives: the patch quotes each stashed
+/// file's own bytes.
+pub fn show_stash(root: &Path, index: usize) -> Result<Vec<u8>, String> {
+    diff_bytes(
         root,
         &[
             "stash",

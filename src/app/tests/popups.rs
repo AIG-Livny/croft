@@ -50,6 +50,7 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
             app.pending_revert_hunk = Some(PendingRevertHunk {
                 rel_path: String::from("a.rs"),
                 patch: String::new(),
+                encoding: encoding_rs::UTF_8,
             });
         }
         Popup::DiscardAllConfirm => app.pending_discard_all = true,

@@ -184,7 +184,10 @@ impl App {
         let canon_root = std::fs::canonicalize(&root).unwrap_or(root);
         let canon_path = std::fs::canonicalize(&path).ok()?;
         let rel = canon_path.strip_prefix(&canon_root).ok()?.to_string_lossy();
+        // The stages hold the file's own bytes, so they read in the encoding
+        // the buffer they are joined into was decoded in (#1242).
         let merged = crate::git::remerge_diff3(&canon_root, &rel).ok()?;
+        let merged = crate::widgets::editor::decode_blob(&merged, self.editor.encoding)?;
         let merged: Vec<String> = merged.lines().map(str::to_string).collect();
         crate::merge::untrimmed_both(
             &self.editor.lines,
@@ -343,9 +346,19 @@ impl App {
         let root = self.scm_root();
         let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let rel = self.repo_rel(path);
-        let to_lines = |s: String| -> Vec<String> { s.lines().map(str::to_string).collect() };
-        let ours = crate::git::read_file_at_stage(&canon_root, &rel, 2).map(to_lines);
-        let theirs = crate::git::read_file_at_stage(&canon_root, &rel, 3).map(to_lines);
+        // Each stage holds the file's own bytes, so the three sides read in
+        // the encoding the file's tab uses. Reading them as UTF-8 made every
+        // stage of a legacy-encoded file unreadable, which is exactly what
+        // makes this report "has no merge conflicts" (#1242).
+        let enc = self.diff_text_encoding(path);
+        let stage = |n: u8| -> Result<Vec<String>, String> {
+            let bytes = crate::git::read_bytes_at_stage(&canon_root, &rel, n)?;
+            crate::widgets::editor::decode_blob(&bytes, enc)
+                .map(|text| text.lines().map(str::to_string).collect())
+                .ok_or_else(|| format!("{rel} at stage {n} is not {}", enc.name()))
+        };
+        let ours = stage(2);
+        let theirs = stage(3);
         let mut deleted = None;
         let sides = match (ours, theirs) {
             // Neither stage exists: the path is not unmerged in git at
@@ -356,7 +369,7 @@ impl App {
             // empty side; a deleted one is also remembered, so taking it
             // removes the file rather than staging an empty one (#1244).
             (o, t) => {
-                let base = crate::git::read_file_at_stage(&canon_root, &rel, 1).map(&to_lines);
+                let base = stage(1);
                 if base.is_ok() {
                     deleted = match (&o, &t) {
                         (Err(_), Ok(_)) => Some(crate::merge_editor::CheckSide::Current),
@@ -375,7 +388,8 @@ impl App {
             Some((base, ours, theirs)) => Some(crate::merge_editor::MergeView::new(
                 base, ours, theirs, false,
             )),
-            None => std::fs::read_to_string(path).ok().and_then(|text| {
+            None => std::fs::read(path).ok().and_then(|bytes| {
+                let text = crate::widgets::editor::decode_blob(&bytes, enc)?;
                 let lines: Vec<String> = text.lines().map(str::to_string).collect();
                 crate::merge_editor::view_from_markers(&lines)
             }),
@@ -947,15 +961,12 @@ impl App {
             return None;
         };
         let name = self.scrub_name_at(&rel, &commit.hash);
+        let enc = self.diff_text_encoding(&path);
         let text = self
             .scrub
             .cache
             .entry((commit.hash.clone(), rel.clone()))
-            .or_insert_with(|| {
-                crate::git::read_file_at_rev(&root, &commit.hash, &name)
-                    .ok()
-                    .map(std::sync::Arc::from)
-            })
+            .or_insert_with(|| scrub_text(&root, &commit.hash, &name, enc))
             .clone();
         Some((path, rel, commit, text))
     }
@@ -1217,16 +1228,13 @@ impl App {
         };
         // Neither ready (the first step, or a jump): build the stand-in here.
         let name = self.scrub_name_at(&rel, &commit.hash);
+        let enc = self.diff_text_encoding(&path);
         let view = view.or_else(|| {
             let text = self
                 .scrub
                 .cache
                 .entry((commit.hash.clone(), rel.clone()))
-                .or_insert_with(|| {
-                    crate::git::read_file_at_rev(&root, &commit.hash, &name)
-                        .ok()
-                        .map(std::sync::Arc::from)
-                })
+                .or_insert_with(|| scrub_text(&root, &commit.hash, &name, enc))
                 .clone();
             Some(crate::scrubber::plain_view(
                 &path,
@@ -1392,6 +1400,9 @@ impl App {
                     .map_or(rel, String::as_str)
                     .to_string(),
                 parent: c.parents.first().cloned(),
+                // Read in the encoding the live tab uses: the view and the
+                // text the app caches are one reading, not two.
+                encoding: self.diff_text_encoding(path),
                 text: self
                     .scrub
                     .cache
@@ -1954,6 +1965,10 @@ pub(super) fn rebuild_diff_view(
                 GitDiffKind::PreviousCommit => crate::git::diff_previous_commit(root),
             }
             .ok()?;
+            // Decoded per file, each section in the encoding opening that file would
+            // pick: the refresh runs off the tab's own data, with no app to ask its
+            // tabs (#1242).
+            let raw = super::scm::decoded_patch(root, &raw, super::scm::patch_text_encoding);
             DiffData::build_side_by_side_from_git_text(old.left_path.clone(), &raw)
         }
     };
@@ -1962,4 +1977,21 @@ pub(super) fn rebuild_diff_view(
     fresh.text_encoding = old.text_encoding;
     fresh.stamp_sides();
     Some(fresh)
+}
+/// The scrubber's read of `name` at commit `hash`, decoded the way the file's
+/// tab decodes the file. `None` means there is nothing to show: the commit
+/// predates the file, or its bytes are not text in `enc` — which is what a
+/// binary's past version is — and `None` is what the "did not exist here" note
+/// is built from. Requiring UTF-8 here made a file in a legacy code page read
+/// as a file that commit never had (#1242).
+fn scrub_text(
+    root: &Path,
+    hash: &str,
+    name: &str,
+    enc: &'static encoding_rs::Encoding,
+) -> Option<std::sync::Arc<str>> {
+    crate::git::read_bytes_at_rev(root, hash, name)
+        .ok()
+        .and_then(|bytes| crate::widgets::editor::decode_blob(&bytes, enc))
+        .map(std::sync::Arc::from)
 }

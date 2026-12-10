@@ -799,6 +799,27 @@ fn the_status_bar_encoding_pick_survives_closing_the_tab() {
     assert_eq!(app.editor.lines[0], "Grüße aus Köln");
 }
 
+/// The status-bar encoding menu lists CP866 (encoding_rs's name: IBM866)
+/// beside the other Cyrillic entries, so DOS Cyrillic files can be reopened
+/// and re-saved in it. Without a menu entry the encoding is unreachable for
+/// a file that declares nothing.
+#[test]
+fn the_encoding_menu_offers_cp866() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.open_status_encoding_menu(0, 0);
+    let menu = app.context_menu.as_ref().expect("the menu opened");
+    let offers = |want: &'static encoding_rs::Encoding| {
+        menu.items.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item { action: MenuAction::SetEncoding(enc), .. }
+                if std::ptr::eq(*enc, want))
+        })
+    };
+    assert!(offers(encoding_rs::IBM866), "CP866 must be pickable");
+    assert!(offers(encoding_rs::WINDOWS_1251), "the neighbours stay");
+    assert!(offers(encoding_rs::KOI8_R), "the neighbours stay");
+}
+
 /// #1432: Make Root into a nested folder that declares no encoding drops
 /// the parent's `files_encoding`. Left registered, the parent's default
 /// still matched the nested files by prefix and opened UTF-8 text as

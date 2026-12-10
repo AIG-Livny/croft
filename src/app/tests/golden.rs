@@ -1640,6 +1640,7 @@ const CONFIRM_SCENES: [ConfirmScene; 13] = [
             app.pending_revert_hunk = Some(PendingRevertHunk {
                 rel_path: String::from("src/main.rs"),
                 patch: String::new(),
+                encoding: encoding_rs::UTF_8,
             });
         },
     },

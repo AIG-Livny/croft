@@ -115,9 +115,17 @@ pub(super) fn add_crs_to_head_lines(patch: &str) -> String {
 /// unstage, `reverse` alone = revert the working tree). Logged to the
 /// OUTPUT panel's Git channel like every other mutation; the caller gets
 /// git's verbatim error when a hunk no longer applies.
+///
+/// `encoding` is the patch's file's encoding: `git apply` matches the patch's
+/// context and removal lines byte for byte against the index/working-tree
+/// blob, and that blob holds the file's own encoding. UTF-8 patches are their
+/// own bytes; a legacy patch is re-encoded whole before the write, while its
+/// structural lines (`---`, `+++`, `@@`) are ASCII and pass through every
+/// legacy encoder untouched.
 pub fn apply_patch(
     root: &Path,
     patch: &str,
+    encoding: &'static encoding_rs::Encoding,
     cached: bool,
     reverse: bool,
 ) -> Result<String, String> {
@@ -206,7 +214,29 @@ pub fn apply_patch(
     if let Some(stdin) = child.stdin.take() {
         use std::io::Write;
         let mut stdin = stdin;
-        if let Err(e) = stdin.write_all(patch.as_bytes()) {
+        // The UTF-8 patch is its own bytes; a legacy one is re-encoded whole.
+        // encoding_rs never refuses a character its own decoder produced, so
+        // a patch built from the file's decoded text always survives; the
+        // refusal catches only a patch holding text that never was in that
+        // encoding.
+        let bytes: std::borrow::Cow<[u8]> = if encoding == encoding_rs::UTF_8 {
+            patch.as_bytes().into()
+        } else {
+            let (bytes, _, unmappable) = encoding.encode(patch);
+            if unmappable {
+                // Refuse rather than write the HTML character references
+                // encoding_rs substitutes: the hunk would "apply" and record
+                // content the buffer never held. Reap the child first.
+                drop(stdin);
+                let _ = child.wait();
+                return Err(format!(
+                    "the patch holds characters {} cannot represent: stage the whole file",
+                    encoding.name()
+                ));
+            }
+            bytes
+        };
+        if let Err(e) = stdin.write_all(&bytes) {
             // Reap before bailing or the failed child lingers as a zombie.
             drop(stdin);
             let _ = child.wait();

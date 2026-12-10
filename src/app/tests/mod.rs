@@ -3152,6 +3152,12 @@ fn encoded_repo(name: &str, head: &[u8], added: &[u8]) -> (tempfile::TempDir, st
 const LATIN1_HEAD: &[u8] = b"name;city\nM\xfcller;K\xf6ln\nJos\xe9;M\xe1laga\n";
 const LATIN1_ADDED: &[u8] = b"Zo\xeb;Z\xfcrich\n";
 
+/// The same rows in CP866, the DOS Cyrillic code page: "Город;Москва" and
+/// "Привет;мир". А-П sit at 0x80..0x8F, а-п at 0xA0..0xAF, р-я at
+/// 0xE0..0xEF — 0xB0..0xDF are the box-drawing chars.
+const CP866_HEAD: &[u8] = b"name;city\n\x83\xae\xe0\xae\xa4;\x8c\xae\xe1\xaa\xa2\xa0\n";
+const CP866_ADDED: &[u8] = b"\x8f\xe0\xa8\xa2\xa5\xe2;\xac\xa8\xe0\n";
+
 /// #910: `tax.py` open with an unsaved function, rewritten on disk behind
 /// it (a `git checkout`, a restore, an agent), and the sweep that notices.
 fn app_with_a_disk_conflict(tmp: &std::path::Path) -> (App, std::path::PathBuf) {

@@ -272,6 +272,10 @@ pub struct ViewJob {
     /// The commit's first parent, whose version of the file the gutter
     /// marks are drawn against.
     pub parent: Option<String>,
+    /// The encoding to read the file's bytes in: the one its tab uses, so a
+    /// file in a legacy code page scrubs as the text it is rather than as a
+    /// version the commit never had (#1242).
+    pub encoding: &'static encoding_rs::Encoding,
     /// The file's text at the commit and at the parent when the app already
     /// has them (`Some(None)`: it did not exist there), so a lane only runs
     /// `git show` for a version nobody has read yet.
@@ -365,8 +369,9 @@ impl ViewBuilder {
             };
             let read = |known: Option<Option<std::sync::Arc<str>>>, rev: &str, rel: &str| {
                 known.unwrap_or_else(|| {
-                    crate::git::read_file_at_rev(root, rev, rel)
+                    crate::git::read_bytes_at_rev(root, rev, rel)
                         .ok()
+                        .and_then(|bytes| crate::widgets::editor::decode_blob(&bytes, job.encoding))
                         .map(std::sync::Arc::from)
                 })
             };

@@ -1626,14 +1626,21 @@ impl App {
         self.spawn_git_view(move || {
             let result = crate::git::show_stash(&root, index);
             Box::new(move |app: &mut App| match result {
-                Ok(text) => match app.editor.open_text_buffer(Path::new(&label), &text) {
-                    Ok(()) => {
-                        app.focus_pane(Pane::Editor);
-                        app.sync_open_file_poll_mtime();
-                        app.status = format!("Opened {label}");
+                Ok(raw) => {
+                    // Section by section: the stash's patch quotes each
+                    // stashed file in that file's own encoding, and its paths
+                    // are relative to the repository top.
+                    let top = crate::git::repo_toplevel(&root).unwrap_or_else(|| root.clone());
+                    let text = decoded_patch(&top, &raw, |p| app.diff_text_encoding(p));
+                    match app.editor.open_text_buffer(Path::new(&label), &text) {
+                        Ok(()) => {
+                            app.focus_pane(Pane::Editor);
+                            app.sync_open_file_poll_mtime();
+                            app.status = format!("Opened {label}");
+                        }
+                        Err(e) => app.status = format!("Open stash failed: {e}"),
                     }
-                    Err(e) => app.status = format!("Open stash failed: {e}"),
-                },
+                }
                 Err(e) => app.status = format!("Show stash failed: {e}"),
             })
         });
@@ -1649,7 +1656,13 @@ impl App {
         self.spawn_git_view(move || {
             let result = crate::git::show_commit(&root, &hash);
             Box::new(move |app: &mut App| match result {
-                Ok(text) => {
+                Ok(raw) => {
+                    // Section by section: a commit's patch carries each
+                    // touched file in that file's own encoding. Its paths are
+                    // relative to the repository top, which is not the root
+                    // Source Control shows when that root is a folder in a repo.
+                    let top = crate::git::repo_toplevel(&root).unwrap_or_else(|| root.clone());
+                    let text = decoded_patch(&top, &raw, |p| app.diff_text_encoding(p));
                     let label = format!("commit {short_hash}");
                     match app.editor.open_text_buffer(Path::new(&label), &text) {
                         Ok(()) => {
@@ -1810,12 +1823,22 @@ impl App {
                 // No working-tree file to diff against — show the HEAD
                 // blob as a one-sided unified diff so every removed
                 // line is visible in red, matching `git diff` output
-                // for a deletion.
-                match crate::git::read_file_at_head(scm_root, &entry.path) {
+                // for a deletion. Decoded in the encoding the file's tab
+                // uses, or the one opening it would have picked: the file
+                // is gone from disk, but its blob is in the file's own
+                // encoding, and reading that as UTF-8 left the row's click
+                // with "git show HEAD failed" and no view at all (#1242).
+                let enc = self.diff_text_encoding(&abs);
+                match decoded_head(scm_root, &entry.path, enc) {
                     Ok(head_text) => {
                         let label = std::path::PathBuf::from(&entry.path);
                         match self.editor.open_deleted_diff_with_text(&label, &head_text) {
-                            Ok(()) => true,
+                            Ok(()) => {
+                                if let Some(diff) = self.editor.diff.as_mut() {
+                                    diff.text_encoding = enc;
+                                }
+                                true
+                            }
                             Err(e) => {
                                 self.status = format!("Open deletion view failed: {e}");
                                 false
@@ -3332,6 +3355,8 @@ impl App {
                 return;
             }
         };
+        // Decoded per file: the patch quotes each changed file's own bytes.
+        let raw = self.decoded_repo_patch(&raw);
         let label = std::path::PathBuf::from("git diff --staged");
         if let Err(err) = self.editor.open_git_diff_side_by_side(&label, &raw) {
             self.source_control.commit_feedback = Some(format!("open failed: {err}"));
@@ -3388,6 +3413,8 @@ impl App {
                 format!("Showing git diff {branch}: no history in common, so against its tip"),
             ),
         };
+        // Decoded per file: the patch quotes each changed file's own bytes.
+        let raw = self.decoded_repo_patch(&raw);
         let label = std::path::PathBuf::from(title);
         if let Err(err) = self.editor.open_git_diff_side_by_side(&label, &raw) {
             self.source_control.commit_feedback = Some(format!("open failed: {err}"));
@@ -3422,6 +3449,8 @@ impl App {
                 return;
             }
         };
+        // Decoded per file: the patch quotes each changed file's own bytes.
+        let raw = self.decoded_repo_patch(&raw);
         let label = std::path::PathBuf::from("git diff HEAD~1");
         if let Err(err) = self.editor.open_git_diff_side_by_side(&label, &raw) {
             self.source_control.commit_feedback = Some(format!("open failed: {err}"));
@@ -3548,22 +3577,31 @@ impl App {
         }
     }
 
-    /// The workspace-relative path + single-hunk patch for the hunk under
-    /// the diff caret. Sets a status message and returns `None` when the
-    /// active tab isn't a working-tree diff or no hunk is at the cursor.
-    pub(super) fn diff_hunk_patch_at_caret(&mut self) -> Option<(String, String)> {
+    /// The workspace-relative path + single-hunk patch + the file's encoding
+    /// for the hunk under the diff caret. Sets a status message and returns
+    /// `None` when the active tab isn't a working-tree diff or no hunk is at
+    /// the cursor. The encoding names what the patch must be re-encoded in
+    /// before `git apply` sees it (see `apply_patch`).
+    pub(super) fn diff_hunk_patch_at_caret(
+        &mut self,
+    ) -> Option<(String, String, &'static encoding_rs::Encoding)> {
         let built = match self.editor.diff.as_ref() {
-            None => self.editor_hunk_patch_at_caret().map_err(str::to_string),
+            None => self
+                .editor_hunk_patch_at_caret()
+                .map(|(rel, patch)| (rel, patch, self.editor.encoding))
+                .map_err(str::to_string),
             Some(diff) if !diff.left_is_git_head => {
                 Err("Hunk actions need a working-tree diff from Source Control".to_string())
             }
             Some(diff) if diff.right_is_unsaved => {
                 Err("Save the file first: hunk actions apply to the file on disk".to_string())
             }
-            // The patch is built from the decoded text, which would put UTF-8
-            // bytes into a blob stored in another encoding (#1242).
-            Some(diff) if diff.text_encoding != encoding_rs::UTF_8 => Err(format!(
-                "Hunk actions work on UTF-8 files only; this diff is {}: stage the whole file",
+            // UTF-16 stays refused: `git apply` parses the patch's structural
+            // lines (`---`, `@@`) as plain bytes, and every UTF-16 unit of
+            // ASCII text carries a NUL — a UTF-16 patch is unreadable, while
+            // an ASCII-patched UTF-16 blob is corruption.
+            Some(diff) if is_utf16(diff.text_encoding) => Err(format!(
+                "Hunk actions don't support {}: stage the whole file",
                 diff.text_encoding.name()
             )),
             Some(diff) => match self.repo_relative_path(&diff.right_path) {
@@ -3572,7 +3610,7 @@ impl App {
                     None => Err("No change hunk at the cursor".to_string()),
                     Some(range) => {
                         let patch = diff.hunk_patch(&rel, range);
-                        Ok((rel, patch))
+                        Ok((rel, patch, diff.text_encoding))
                     }
                 },
             },
@@ -3626,13 +3664,14 @@ impl App {
     /// selected ranges (#1090).
     fn apply_index_hunk_action(&mut self, unstage: bool) {
         enum ResolvedTarget {
-            /// `(rel_path, abs_path, head_to_wt_diff, hunk_range, optional_selection)`.
+            /// `(rel_path, abs_path, head_to_wt_diff, hunk_range, optional_selection, file encoding)`.
             Diff {
                 rel: String,
                 abs: PathBuf,
                 diff: Box<crate::widgets::diff::DiffData>,
                 range: (usize, usize),
                 sel: Option<(usize, usize)>,
+                enc: &'static encoding_rs::Encoding,
             },
             Error(String),
         }
@@ -3645,6 +3684,7 @@ impl App {
                     diff: ctx.diff,
                     range: ctx.range,
                     sel: None,
+                    enc: self.editor.encoding,
                 },
                 Err(msg) => ResolvedTarget::Error(msg.to_string()),
             },
@@ -3654,12 +3694,10 @@ impl App {
             Some(diff) if diff.right_is_unsaved => ResolvedTarget::Error(String::from(
                 "Save the file first: hunk actions apply to the file on disk",
             )),
-            Some(diff) if diff.text_encoding != encoding_rs::UTF_8 => {
-                ResolvedTarget::Error(format!(
-                    "Hunk actions work on UTF-8 files only; this diff is {}: stage the whole file",
-                    diff.text_encoding.name()
-                ))
-            }
+            Some(diff) if is_utf16(diff.text_encoding) => ResolvedTarget::Error(format!(
+                "Hunk actions don't support {}: stage the whole file",
+                diff.text_encoding.name()
+            )),
             Some(diff) => match self.repo_relative_path(&diff.right_path) {
                 None => ResolvedTarget::Error(String::from("File is outside the repository")),
                 Some(rel) => {
@@ -3688,6 +3726,7 @@ impl App {
                             diff: Box::new(diff.clone()),
                             range,
                             sel,
+                            enc: diff.text_encoding,
                         },
                     }
                 }
@@ -3700,6 +3739,7 @@ impl App {
             diff,
             range,
             sel,
+            enc,
         } = target
         else {
             if let ResolvedTarget::Error(msg) = target {
@@ -3710,7 +3750,11 @@ impl App {
 
         let is_selected = sel.is_some();
         let root = self.scm_root();
-        let index_res = crate::git::read_file_at_stage(&root, &rel, 0);
+        // All three sides of the patch's world — index, HEAD, working tree —
+        // are read the way the tab decodes the file, and the finished patch
+        // is re-encoded into `enc` for `git apply` (`apply_patch`):
+        // context lines must byte-match the blobs git matches them against.
+        let index_res = decoded_index(&root, &rel, enc);
 
         enum BuiltPatch {
             Patch(String),
@@ -3718,12 +3762,12 @@ impl App {
         }
 
         let built = match index_res {
-            Ok(index_text) => {
+            Some(index_text) => {
                 if !unstage {
                     // Stage: diff `index -> working tree` and select only rows
                     // covered by this hunk (or selection) in the HEAD <-> WT diff.
-                    match std::fs::read_to_string(&abs) {
-                        Ok(disk_text) => {
+                    match decoded_disk(&abs, enc) {
+                        Some(disk_text) => {
                             let idx_to_wt = crate::widgets::diff::DiffData::build_with_byte_check(
                                 PathBuf::from(&rel),
                                 abs.clone(),
@@ -3738,7 +3782,7 @@ impl App {
                                 None => BuiltPatch::NothingToDo,
                             }
                         }
-                        Err(_) => {
+                        None => {
                             let p = match sel {
                                 Some(s) => diff.selected_lines_patch(&rel, s),
                                 None => Some(diff.hunk_patch(&rel, range)),
@@ -3752,7 +3796,7 @@ impl App {
                 } else {
                     // Unstage: diff `HEAD -> index` and select only rows
                     // covered by this hunk (or selection) in the HEAD <-> WT diff.
-                    match crate::git::read_file_at_head(&root, &rel) {
+                    match decoded_head(&root, &rel, enc) {
                         Ok(head_text) => {
                             let head_to_idx = crate::widgets::diff::DiffData::build_with_byte_check(
                                 PathBuf::from(&rel),
@@ -3786,8 +3830,9 @@ impl App {
                     }
                 }
             }
-            // File not yet in index (or unreadable): fall back to HEAD <-> WT patch.
-            Err(_) => {
+            // File not yet in index (or unreadable in its encoding): fall
+            // back to HEAD <-> WT patch.
+            None => {
                 let p = match sel {
                     Some(s) => diff.selected_lines_patch(&rel, s),
                     None => Some(diff.hunk_patch(&rel, range)),
@@ -3812,7 +3857,7 @@ impl App {
             }
         };
 
-        match crate::git::apply_patch(&root, &patch, true, unstage) {
+        match crate::git::apply_patch(&root, &patch, enc, true, unstage) {
             Ok(_) => {
                 self.status = match (unstage, is_selected) {
                     (false, true) => format!("Staged selected lines in {rel}"),
@@ -3849,9 +3894,13 @@ impl App {
         let rel = self
             .repo_relative_path(&path)
             .ok_or("File is outside the repository")?;
-        let head = crate::git::read_file_at_head(&self.scm_root(), &rel)
+        if is_utf16(self.editor.encoding) {
+            return Err("Hunk actions don't support UTF-16 files: stage the whole file");
+        }
+        let enc = self.editor.encoding;
+        let head = decoded_head(&self.scm_root(), &rel, enc)
             .map_err(|_| "This file has no version in HEAD")?;
-        let disk = std::fs::read_to_string(&path).map_err(|_| "Could not read the file")?;
+        let disk = decoded_disk(&path, enc).ok_or("Could not read the file")?;
         let data = crate::widgets::diff::DiffData::build_with_byte_check(
             PathBuf::from(&rel),
             path.clone(),
@@ -3889,8 +3938,12 @@ impl App {
 
     /// Arm the revert-hunk confirm popup for the hunk under the caret.
     pub fn request_revert_hunk_at_caret(&mut self) {
-        if let Some((rel_path, patch)) = self.diff_hunk_patch_at_caret() {
-            self.pending_revert_hunk = Some(PendingRevertHunk { rel_path, patch });
+        if let Some((rel_path, patch, encoding)) = self.diff_hunk_patch_at_caret() {
+            self.pending_revert_hunk = Some(PendingRevertHunk {
+                rel_path,
+                patch,
+                encoding,
+            });
         }
     }
 
@@ -3898,7 +3951,7 @@ impl App {
         let Some(pr) = self.pending_revert_hunk.take() else {
             return;
         };
-        match crate::git::apply_patch(&self.scm_root(), &pr.patch, false, true) {
+        match crate::git::apply_patch(&self.scm_root(), &pr.patch, pr.encoding, false, true) {
             Ok(_) => {
                 self.status = format!("Reverted hunk in {}", pr.rel_path);
                 self.refresh_after_hunk_op();
@@ -4880,6 +4933,32 @@ impl App {
             .find(|e| e.diff.is_none() && e.path.as_deref() == Some(path))
             .map_or(encoding_rs::UTF_8, |e| e.encoding)
     }
+
+    /// The encoding a diff of `path` should read its bytes in: the open tab's
+    /// choice, and otherwise what opening the file would pick — a byte-order
+    /// mark excepted, which `decode_blob` weighs first anyway.
+    pub(super) fn diff_text_encoding(&self, path: &Path) -> &'static encoding_rs::Encoding {
+        match self
+            .editor_layout
+            .all_groups(&self.editor)
+            .flat_map(|g| g.editors.iter())
+            .find(|e| e.diff.is_none() && e.path.as_deref() == Some(path))
+        {
+            Some(tab) => tab.encoding,
+            None => patch_text_encoding(path),
+        }
+    }
+
+    /// A whole-repository patch (`git diff --staged`, `git diff <branch>`,
+    /// `git diff HEAD~1`) as text: decoded a `diff --git` section at a time by
+    /// [`decoded_patch`], each file's section in that file's encoding. Paths in
+    /// it are relative to the repository top, which is not the root Source
+    /// Control shows when that root is a folder inside a repo (#1242).
+    fn decoded_repo_patch(&self, raw: &[u8]) -> String {
+        let root = self.scm_root();
+        let top = crate::git::repo_toplevel(&root).unwrap_or_else(|| root.clone());
+        decoded_patch(&top, raw, |p| self.diff_text_encoding(p))
+    }
 }
 
 /// `path` as git names it in the repository at `root`: relative, with `/`
@@ -4975,6 +5054,135 @@ fn enclosing_change_run(rows: &[crate::diff::DiffRow], (lo, hi): (usize, usize))
         e += 1;
     }
     (s, e)
+}
+
+/// Whether `enc` is one of the UTF-16s. Hunk actions refuse them: `git apply`
+/// parses a patch's structural lines (`---`, `@@`) as plain bytes, and every
+/// UTF-16 unit of ASCII text carries a NUL, so no patch for UTF-16 content
+/// is readable by git at all (#1242).
+fn is_utf16(enc: &'static encoding_rs::Encoding) -> bool {
+    enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE
+}
+
+/// A patch from git — `git show`'s whole commit (header, message, diffstat,
+/// patch) or a whole-repository `git diff` — as text. The text git writes
+/// about itself is UTF-8, but every `diff --git` section quotes one file's
+/// bytes in *that file's* encoding, so the patch is decoded a section at a
+/// time, each in the encoding its file's tab uses. One reading for the whole
+/// patch turned every Cyrillic line of a legacy-encoded file into replacement
+/// characters, and a patch is nothing but its files' bytes: a commit carries
+/// as many encodings as it touches files (#1242). A section whose file no
+/// encoding here can read keeps the lossy reading it had.
+pub(super) fn decoded_patch(
+    root: &Path,
+    raw: &[u8],
+    enc_of: impl Fn(&Path) -> &'static encoding_rs::Encoding,
+) -> String {
+    // Split on the section headers rather than decode and search: whether a
+    // byte sequence is a section header is a question about bytes, and the
+    // encoding to decode the rest with is what the header answers.
+    let mut sections: Vec<Vec<u8>> = vec![Vec::new()];
+    for line in raw.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            sections.push(Vec::new());
+        }
+        if let Some(last) = sections.last_mut() {
+            last.extend_from_slice(line);
+        }
+    }
+    let mut out = String::new();
+    for (i, section) in sections.iter().enumerate() {
+        let text = match i {
+            0 => String::from_utf8_lossy(section).into_owned(),
+            _ => {
+                let enc =
+                    patch_path(section).map_or(encoding_rs::UTF_8, |rel| enc_of(&root.join(rel)));
+                crate::widgets::editor::decode_blob(section, enc)
+                    .unwrap_or_else(|| String::from_utf8_lossy(section).into_owned())
+            }
+        };
+        out.push_str(&text);
+    }
+    out
+}
+
+/// The path a `diff --git a/<old> b/<new>` section is about: the new name, or
+/// the old one where there is no `b/` to read. `None` for a header this can't
+/// name a file from, which leaves the section on the UTF-8 reading it had.
+fn patch_path(section: &[u8]) -> Option<String> {
+    // Only the header line, which is structural and therefore ASCII: the
+    // bytes below it are the file's, and asking whether THOSE are UTF-8 is
+    // the very question this answers.
+    let end = section
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap_or(section.len());
+    let line = std::str::from_utf8(&section[..end]).ok()?;
+    let rest = line.strip_prefix("diff --git ")?;
+    let side = match rest.rsplit_once(" b/") {
+        Some((_, to)) => to,
+        None => rest.strip_prefix("a/").unwrap_or(rest),
+    }
+    .trim_end();
+    // git quotes a path holding anything it considers unusual, the name
+    // escaped as octal bytes — the same quoting porcelain prints.
+    let side = if side.starts_with('"') {
+        crate::git::unquote_porcelain_path(side)
+    } else {
+        side.to_string()
+    };
+    (!side.is_empty()).then_some(side)
+}
+
+/// The encoding a patch's section for `path` reads in when the app is not
+/// available to ask its tabs: what opening the file would pick. It differs
+/// from [`App::diff_text_encoding`] only for a tab whose hand-picked encoding
+/// has yet to be remembered, which `reopen_with_encoding` does at once.
+pub(super) fn patch_text_encoding(path: &Path) -> &'static encoding_rs::Encoding {
+    crate::file_encoding::declared_for(path, &crate::editorconfig::for_file(path))
+        .map_or(encoding_rs::UTF_8, |c| c.encoding)
+}
+
+/// `rel` at HEAD, decoded the way a tab in `enc` decodes the file. UTF-8
+/// keeps the raw read it has always had: there its blob is the text,
+/// byte-order mark and all.
+fn decoded_head(
+    root: &Path,
+    rel: &str,
+    enc: &'static encoding_rs::Encoding,
+) -> Result<String, String> {
+    if enc == encoding_rs::UTF_8 {
+        return crate::git::read_file_at_head(root, rel);
+    }
+    crate::git::read_bytes_at_head(root, rel).and_then(|b| {
+        crate::widgets::editor::decode_blob(&b, enc)
+            .ok_or_else(|| format!("{rel} at HEAD is not {}", enc.name()))
+    })
+}
+
+/// Stage 0 (the merged index entry) of `rel`, decoded the way a tab in `enc`
+/// decodes the file. `None` for the same cases the UTF-8 read errored on:
+/// the path isn't in the index, or its bytes aren't `enc` text.
+fn decoded_index(root: &Path, rel: &str, enc: &'static encoding_rs::Encoding) -> Option<String> {
+    if enc == encoding_rs::UTF_8 {
+        return crate::git::read_bytes_at_stage(root, rel, 0)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+    }
+    crate::git::read_bytes_at_index(root, rel)
+        .ok()
+        .flatten()
+        .and_then(|b| crate::widgets::editor::decode_blob(&b, enc))
+}
+
+/// The file on disk, decoded the way a tab in `enc` decodes it.
+fn decoded_disk(path: &Path, enc: &'static encoding_rs::Encoding) -> Option<String> {
+    if enc == encoding_rs::UTF_8 {
+        return std::fs::read_to_string(path).ok();
+    }
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| crate::widgets::editor::decode_blob(&b, enc))
 }
 
 /// Build a Stage patch (`index -> working tree`) restricted to the hunk or

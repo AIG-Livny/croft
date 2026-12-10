@@ -466,6 +466,36 @@ fn error_line_and_switch_block_classify_git_failures() {
             "Rebasing (1/1)\rerror: could not apply ffb4d23... main: raise free shipping\nhint: Resolve all conflicts manually, mark them as resolved with\nCould not apply ffb4d23... main: raise free shipping",
             "error: could not apply ffb4d23... main: raise free shipping",
         ),
+/// `show_commit_file_diff` as text: every fixture here is UTF-8, so the
+/// bytes the patch arrives in need no encoding chosen by hand.
+/// `read_bytes_at_rev` as text: every fixture here is UTF-8, so the bytes a
+/// blob arrives in need no encoding chosen by hand.
+fn rev_text(root: &Path, rev: &str, rel: &str) -> String {
+    String::from_utf8(read_bytes_at_rev(root, rev, rel).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at {rev}: the blob is not UTF-8"))
+}
+/// `read_bytes_at_stage` as text, for the same reason [`rev_text`] is.
+fn stage_text(root: &Path, rel: &str, stage: u8) -> String {
+    String::from_utf8(read_bytes_at_stage(root, rel, stage).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at stage {stage}: the blob is not UTF-8"))
+}
+/// `show_commit` as text: the fixtures here are UTF-8, so the patch's
+/// sections need no encoding chosen by hand.
+/// A patch's bytes as text: the fixtures here are UTF-8, so no encoding needs
+/// choosing by hand, where `App` decodes a real patch one file at a time.
+fn utf8(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|_| panic!("the patch is not UTF-8"))
+}
+
+fn commit_text(root: &Path, hash: &str) -> String {
+    String::from_utf8(commit_text(root, hash))
+        .unwrap_or_else(|_| panic!("commit {hash}: the patch is not UTF-8"))
+}
+fn commit_diff_text(root: &Path, hash: &str, rel: &str) -> String {
+    String::from_utf8(commit_diff_text(root, hash, rel))
+        .unwrap_or_else(|_| panic!("{rel} at {hash}: the patch is not UTF-8"))
+}
+
         (
             "pull non-ff fatal beats fetch ref",
             "From github.com:o/r\n * branch            main       -> FETCH_HEAD\nhint: Diverging branches can't be fast-forwarded.\nfatal: Not possible to fast-forward, aborting.",
@@ -1022,7 +1052,7 @@ fn apply_patch_stages_unstages_and_reverts_a_single_hunk() {
     repo_with_two_hunks(root);
     let patch = head_vs_work_patch(root, "f.txt");
 
-    apply_patch(root, &patch, true, false).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap();
     let staged = sh_git(root, &["diff", "--cached"]);
     assert!(staged.contains("+LINE2"), "hunk 1 must be staged: {staged}");
     assert!(
@@ -1036,7 +1066,7 @@ fn apply_patch_stages_unstages_and_reverts_a_single_hunk() {
     );
 
     // Round-trip: unstage the same hunk again.
-    apply_patch(root, &patch, true, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, true).unwrap();
     let staged = sh_git(root, &["diff", "--cached"]);
     assert!(
         staged.trim().is_empty(),
@@ -1044,7 +1074,7 @@ fn apply_patch_stages_unstages_and_reverts_a_single_hunk() {
     );
 
     // Revert only hunk 1 in the working tree; hunk 2 survives.
-    apply_patch(root, &patch, false, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, false, true).unwrap();
     let after = std::fs::read_to_string(root.join("f.txt")).unwrap();
     assert!(after.contains("line2\n"), "hunk 1 must be reverted");
     assert!(!after.contains("LINE2"), "hunk 1 edit must be gone");
@@ -1073,14 +1103,14 @@ fn a_single_hunk_stages_and_reverts_at_its_own_lines() {
     std::fs::write(p.join("f.txt"), &work_text).unwrap();
     let patch = "--- a/f.txt\n+++ b/f.txt\n@@ -9,2 +12,3 @@\n a\n+cz\n c\n";
 
-    apply_patch(p, patch, true, false).unwrap();
+    apply_patch(p, patch, encoding_rs::UTF_8, true, false).unwrap();
     let staged = sh_git(p, &["show", ":f.txt"]);
     let mut want: Vec<&str> = head.lines().collect();
     want.insert(9, "cz");
     assert_eq!(staged, want.join("\n") + "\n", "staged at HEAD line 9");
 
     git_in(p, &["reset", "-q"]);
-    apply_patch(p, patch, false, true).unwrap();
+    apply_patch(p, patch, encoding_rs::UTF_8, false, true).unwrap();
     let reverted = std::fs::read_to_string(p.join("f.txt")).unwrap();
     let mut want: Vec<&str> = work_text.lines().collect();
     want.remove(12);
@@ -1100,7 +1130,7 @@ fn crlf_hunk_staging_and_reverting_match_git_eol_rules() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let patch = crlf_checkout_with_one_edit(root, "*.bat text eol=crlf\n", &[]);
-    apply_patch(root, &patch, true, false).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap();
     let eol = sh_git(root, &["ls-files", "--eol", "run.bat"]);
     assert!(eol.starts_with("i/lf "), "the index blob: {eol}");
     assert_eq!(
@@ -1108,9 +1138,9 @@ fn crlf_hunk_staging_and_reverting_match_git_eol_rules() {
         "M  run.bat\n",
         "nothing is left unstaged"
     );
-    apply_patch(root, &patch, true, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, true).unwrap();
     assert_eq!(sh_git(root, &["diff", "--cached"]), "");
-    apply_patch(root, &patch, false, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, false, true).unwrap();
     assert_eq!(
         std::fs::read(root.join("run.bat")).unwrap(),
         b"echo one\r\necho two\r\necho three\r\necho four\r\n"
@@ -1119,14 +1149,14 @@ fn crlf_hunk_staging_and_reverting_match_git_eol_rules() {
     // `core.autocrlf = true`: index gets LF.
     let tmp = TempDir::new().unwrap();
     let patch = crlf_checkout_with_one_edit(tmp.path(), "", &[("core.autocrlf", "true")]);
-    apply_patch(tmp.path(), &patch, true, false).unwrap();
+    apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap();
     let eol = sh_git(tmp.path(), &["ls-files", "--eol", "run.bat"]);
     assert!(eol.starts_with("i/lf "), "the index blob: {eol}");
 
     // `core.autocrlf = false`: index keeps CRLF.
     let tmp = TempDir::new().unwrap();
     let patch = crlf_checkout_with_one_edit(tmp.path(), "", &[("core.autocrlf", "false")]);
-    apply_patch(tmp.path(), &patch, true, false).unwrap();
+    apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap();
     let eol = sh_git(tmp.path(), &["ls-files", "--eol", "run.bat"]);
     assert!(eol.starts_with("i/crlf "), "the index blob: {eol}");
     assert_eq!(
@@ -1163,7 +1193,7 @@ fn filtered_file_head_read_and_hunk_apply_guards() {
     );
 
     let before_index = sh_git(root, &["show", ":data.txt"]);
-    let err = apply_patch(root, &patch, true, false).unwrap_err();
+    let err = apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap_err();
     assert_eq!(
         err,
         "data.txt uses the rot13 filter: stage the whole file, not a part"
@@ -1173,12 +1203,12 @@ fn filtered_file_head_read_and_hunk_apply_guards() {
         before_index,
         "index untouched"
     );
-    let err = apply_patch(root, &patch, true, true).unwrap_err();
+    let err = apply_patch(root, &patch, encoding_rs::UTF_8, true, true).unwrap_err();
     assert!(
         err.contains("unstage the whole file"),
         "unstaging is refused too: {err}"
     );
-    let err = apply_patch(root, &patch, false, true).unwrap_err();
+    let err = apply_patch(root, &patch, encoding_rs::UTF_8, false, true).unwrap_err();
     assert_eq!(
         err,
         "data.txt uses the rot13 filter: discard the whole file, not a part"
@@ -1191,7 +1221,7 @@ fn filtered_file_head_read_and_hunk_apply_guards() {
     );
 
     let plain_patch = head_vs_work_patch(root, "notes.md");
-    apply_patch(root, &plain_patch, true, false).unwrap();
+    apply_patch(root, &plain_patch, encoding_rs::UTF_8, true, false).unwrap();
     assert!(sh_git(root, &["diff", "--cached"]).contains("+row FIVE"));
 }
 
@@ -1203,19 +1233,19 @@ fn filtered_and_unfiltered_history_and_timeline_diffs() {
     let root = tmp.path();
     filtered_history(root);
 
-    let past = read_file_at_rev(root, "HEAD~1", "data.txt").unwrap();
+    let past = rev_text(root, "HEAD~1", "data.txt");
     assert!(past.starts_with("row 1\n"), "{past}");
     assert!(past.contains("row 5\n") && !past.contains("FIVE"), "{past}");
-    let now = read_file_at_rev(root, "HEAD", "data.txt").unwrap();
+    let now = rev_text(root, "HEAD", "data.txt");
     assert!(now.contains("row FIVE\n"), "{now}");
     assert_eq!(
-        read_file_at_stage(root, "data.txt", 0).unwrap(),
+        stage_text(root, "data.txt", 0),
         now,
         "an index stage reads through the filter too"
     );
 
     let head_hash = git_in(root, &["rev-parse", "--short", "HEAD"]);
-    let raw = show_commit_file_diff(root, &head_hash, "data.txt").unwrap();
+    let raw = commit_diff_text(root, &head_hash, "data.txt");
     assert!(
         raw.starts_with("commit ") && raw.contains("    Rename row 5\n\ndiff --git"),
         "the commit header an unfiltered file's diff carries: {raw}"
@@ -1241,7 +1271,7 @@ fn filtered_and_unfiltered_history_and_timeline_diffs() {
     );
 
     let first_hash = git_in(root, &["rev-parse", "--short", "HEAD~1"]);
-    let added = show_commit_file_diff(root, &first_hash, "data.txt").unwrap();
+    let added = commit_diff_text(root, &first_hash, "data.txt");
     let lines = changed_lines(&added);
     assert_eq!(lines.len(), 12, "{added}");
     assert_eq!(lines[0], "+row 1");
@@ -1249,11 +1279,11 @@ fn filtered_and_unfiltered_history_and_timeline_diffs() {
     // Unfiltered sibling reads and diffs identically to git.
     assert_eq!(path_filter(root, "notes.md"), None, "precondition");
     assert_eq!(
-        read_file_at_rev(root, "HEAD~1", "notes.md").unwrap(),
+        rev_text(root, "HEAD~1", "notes.md"),
         sh_git(root, &["show", "HEAD~1:notes.md"])
     );
     assert_eq!(
-        show_commit_file_diff(root, &head_hash, "notes.md").unwrap(),
+        commit_diff_text(root, &head_hash, "notes.md"),
         app_git_out(root, &["show", &head_hash, "--", "notes.md"]),
         "an unfiltered file keeps git's own diff, commit header and all"
     );
@@ -1272,7 +1302,7 @@ fn filter_attribute_driver_resolution_handles_special_and_unset_names() {
         let head = read_file_at_head(tmp.path(), "data.txt").unwrap();
         assert_eq!(head.lines().next(), Some("row 1"), "{name}");
         let patch = head_vs_work_patch(tmp.path(), "data.txt");
-        let err = apply_patch(tmp.path(), &patch, true, false).unwrap_err();
+    let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap_err();
         assert!(err.contains(&format!("the {name} filter")), "{err}");
     }
 
@@ -2228,7 +2258,7 @@ fn diff_staged_previous_commit_and_diff_config_isolation() {
     let p = tmp.path();
     std::fs::write(p.join("untracked.txt"), "z").unwrap();
 
-    let plain_staged = diff_staged(p).expect("diff_staged");
+    let plain_staged = diff_staged(p).map(utf8).expect("diff_staged");
     assert!(plain_staged.contains("+TWO"), "{plain_staged}");
     assert!(!plain_staged.contains("untracked.txt"), "{plain_staged}");
     assert_eq!(plain_staged, app_git_out(p, &["diff", "--staged"]));
@@ -2243,7 +2273,7 @@ fn diff_staged_previous_commit_and_diff_config_isolation() {
     }
     git_in(p, &["config", "diff.external", tool.to_str().unwrap()]);
     assert!(sh_git(p, &["diff", "--staged"]).contains("EXTERNAL"));
-    let staged = diff_staged(p).unwrap();
+    let staged = diff_staged(p).map(utf8).unwrap();
     assert!(staged.starts_with("diff --git"), "{staged:?}");
     assert!(!staged.contains("EXTERNAL"), "{staged:?}");
     git_in(p, &["config", "--unset", "diff.external"]);
@@ -2252,20 +2282,19 @@ fn diff_staged_previous_commit_and_diff_config_isolation() {
     git_in(p, &["config", "color.ui", "always"]);
     git_in(p, &["config", "color.diff", "always"]);
     assert!(sh_git(p, &["diff", "--staged"]).contains('\x1b'));
-    let staged = diff_staged(p).unwrap();
+    let staged = diff_staged(p).map(utf8).unwrap();
     assert!(staged.starts_with("diff --git") && !staged.contains('\x1b'));
     assert!(staged.contains("\n+TWO\n"), "{staged:?}");
-    assert!(!diff_against_branch(p, &head).unwrap().contains('\x1b'));
+    assert!(!diff_against_branch(p, &head).map(utf8).unwrap().contains('\x1b'));
 
     git_in(p, &["commit", "-qm", "two"]);
-    let commit_out = show_commit(p, "HEAD").unwrap();
+    let commit_out = commit_text(p, "HEAD");
     assert!(commit_out.starts_with("commit ") && !commit_out.contains('\x1b'));
     assert!(
-        !show_commit_file_diff(p, "HEAD", "seed.txt")
-            .unwrap()
+        !commit_diff_text(p, "HEAD", "seed.txt")
             .contains('\x1b')
     );
-    let prev = diff_previous_commit(p).unwrap();
+    let prev = diff_previous_commit(p).map(utf8).unwrap();
     assert!(
         prev.contains("-two") && prev.contains("+TWO") && !prev.contains('\x1b'),
         "{prev}"
@@ -2274,7 +2303,7 @@ fn diff_staged_previous_commit_and_diff_config_isolation() {
     git_in(p, &["config", "--unset", "color.ui"]);
     git_in(p, &["config", "--unset", "color.diff"]);
     assert_eq!(
-        show_commit(p, "HEAD").unwrap(),
+        commit_text(p, "HEAD"),
         app_git_out(p, &["show", "--stat", "--patch", "HEAD"])
     );
 }
@@ -2307,7 +2336,7 @@ fn show_commit_includes_first_parent_patch_for_merge_commits() {
         p,
         &["merge", "-q", "--no-edit", "feat-a", "-m", "Merge feat-a"],
     );
-    let merge2 = show_commit(p, "HEAD").unwrap();
+    let merge2 = commit_text(p, "HEAD");
     assert!(merge2.contains("a.txt | 1 +"), "diffstat present: {merge2}");
     assert!(
         merge2.contains("diff --git a/a.txt b/a.txt") && merge2.contains("+from feat a"),
@@ -2332,7 +2361,7 @@ fn show_commit_includes_first_parent_patch_for_merge_commits() {
             "Octopus merge",
         ],
     );
-    let octo = show_commit(p, "HEAD").unwrap();
+    let octo = commit_text(p, "HEAD");
     assert!(
         octo.contains("diff --git a/b.txt b/b.txt") && octo.contains("diff --git a/c.txt b/c.txt"),
         "octopus merge must include both branch patches: {octo}"
@@ -2347,7 +2376,7 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
     // Moved target branch: merge-base diff + uncommitted work + unknown branch error.
     let moved = branch_behind_a_moved_main();
     pin_diff_prefixes(moved.path());
-    let out = diff_against_branch(moved.path(), "main").unwrap();
+    let out = diff_against_branch(moved.path(), "main").map(utf8).unwrap();
     assert!(out.contains("+++ b/feature.py"), "{out}");
     assert!(
         !out.contains("teammate.py") && !out.contains("app.py"),
@@ -2359,7 +2388,7 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
         "def feature():\n    return 22\n",
     )
     .unwrap();
-    let out = diff_against_branch(moved.path(), "main").unwrap();
+    let out = diff_against_branch(moved.path(), "main").map(utf8).unwrap();
     assert!(
         out.contains("+    return 22") && !out.contains("teammate.py"),
         "{out}"
@@ -2371,7 +2400,7 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
     let p = tmp.path();
     init_repo_with_commit(p);
     std::fs::write(p.join("seed.txt"), "one\ntwo\nthree\n").unwrap();
-    let wt = diff_against_branch(p, "main").expect("diff vs current branch");
+    let wt = diff_against_branch(p, "main").map(utf8).expect("diff vs current branch");
     assert!(wt.contains("+three"), "{wt}");
 
     git_in(p, &["checkout", "-qb", "feature"]);
@@ -2380,7 +2409,7 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
     git_in(p, &["add", "new.txt"]);
     let plain = app_git_out(p, &["diff", "main"]);
     assert!(plain.contains("+three"), "{plain}");
-    assert_eq!(diff_against_branch(p, "main").unwrap(), plain);
+    assert_eq!(diff_against_branch(p, "main").map(utf8).map(utf8).unwrap(), plain);
 
     git_in(p, &["checkout", "-q", "--orphan", "other"]);
     git_in(p, &["rm", "-rfq", "."]);
@@ -2390,7 +2419,7 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
     assert_eq!(merge_base(p, "main"), None);
     let tip = app_git_out(p, &["diff", "main"]);
     assert!(tip.contains("seed.txt"), "{tip}");
-    assert_eq!(diff_against_branch(p, "main").unwrap(), tip);
+    assert_eq!(diff_against_branch(p, "main").map(utf8).unwrap(), tip);
 }
 
 // --- History, commit graph, tree paths, renames & blame ------------------
@@ -2543,7 +2572,7 @@ fn follow_names_and_commit_diff_handle_renames() {
     git_in(p, &["mv", "sub/old.py", "sub/new.py"]);
     git_in(p, &["commit", "-qm", "rename"]);
 
-    let diff = show_commit_file_diff(p, &edit, "sub/new.py").unwrap();
+    let diff = commit_diff_text(p, &edit, "sub/new.py");
     assert!(diff.contains("+FOUR"), "{diff}");
 
     let names: Vec<String> = follow_names(p, "sub/new.py", 10)
@@ -2642,7 +2671,7 @@ fn history_blame_and_commit_diff_find_repo_below_workspace_root() {
     assert_eq!(b.len(), 2);
     assert!(!b.line(0).unwrap().0.uncommitted);
 
-    let raw = show_commit_file_diff(tmp.path(), "HEAD", "sub/seed.txt").unwrap();
+    let raw = commit_diff_text(tmp.path(), "HEAD", "sub/seed.txt");
     assert!(raw.contains("diff --git a/seed.txt b/seed.txt"), "{raw}");
     assert!(raw.lines().any(|l| l == "+two"), "{raw}");
 }
@@ -2935,7 +2964,7 @@ fn stash_push_list_apply_drop_pop_and_show_round_trip() {
     assert_eq!(stashes[0].index, 0, "newest stash is stash@{{0}}");
 
     // `show_stash` includes untracked files without applying or dropping.
-    let patch = show_stash(p, 0).expect("show_stash");
+    let patch = show_stash(p, 0).map(utf8).expect("show_stash");
     assert!(patch.contains("+retries = 5"), "{patch}");
     assert!(patch.contains("+brand new"), "untracked: {patch}");
     assert!(patch.contains("2 files changed"), "stat: {patch}");

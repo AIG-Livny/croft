@@ -3,12 +3,14 @@
 
 use super::*;
 
-/// Raw `git diff --staged` text — everything currently in the index that
-/// would land in the next commit. Empty string when nothing is staged
-/// (matches git's own zero-output behaviour). Errors carry stderr verbatim
-/// so the panel can surface "fatal: not a git repository" etc.
-pub fn diff_staged(root: &Path) -> Result<String, String> {
-    diff_text(root, &["diff", "--staged"])
+/// Raw `git diff --staged` bytes — everything currently in the index that
+/// would land in the next commit. Empty when nothing is staged (matches
+/// git's own zero-output behaviour). Errors carry stderr verbatim so the
+/// panel can surface "fatal: not a git repository" etc. Bytes rather than
+/// text because the patch quotes each staged file's own bytes: the whole-repo
+/// patch a caller shows carries as many encodings as it touches files (#1242).
+pub fn diff_staged(root: &Path) -> Result<Vec<u8>, String> {
+    diff_bytes(root, &["diff", "--staged"])
 }
 
 /// The commit HEAD and `branch` last had in common (`git merge-base`), or
@@ -27,10 +29,11 @@ pub fn merge_base(root: &Path, branch: &str) -> Option<String> {
 /// branch deleting or reverting it. With no shared history it falls back
 /// to the tip. Used by the Source Control dropdown's "View Changes vs
 /// <default>" and that tab's refresh.
-pub fn diff_against_branch(root: &Path, branch: &str) -> Result<String, String> {
+/// Bytes, for the reason [`diff_staged`] gives.
+pub fn diff_against_branch(root: &Path, branch: &str) -> Result<Vec<u8>, String> {
     match merge_base(root, branch) {
-        Some(base) => diff_text(root, &["diff", &base]),
-        None => diff_text(root, &["diff", branch]),
+        Some(base) => diff_bytes(root, &["diff", &base]),
+        None => diff_bytes(root, &["diff", branch]),
     }
 }
 
@@ -40,11 +43,22 @@ pub fn diff_against_branch(root: &Path, branch: &str) -> Result<String, String> 
 /// commit. Errors (e.g. "fatal: ambiguous argument 'HEAD~1'" on a repo
 /// with a single commit) carry stderr verbatim so the panel can surface
 /// the reason instead of a silent no-op.
-pub fn diff_previous_commit(root: &Path) -> Result<String, String> {
-    diff_text(root, &["diff", "HEAD~1"])
+/// Bytes, for the reason [`diff_staged`] gives.
+pub fn diff_previous_commit(root: &Path) -> Result<Vec<u8>, String> {
+    diff_bytes(root, &["diff", "HEAD~1"])
 }
 
+/// `diff_text`, reading a diff as text: fine for a UTF-8 file, a guess for
+/// every other encoding, since the patch quotes the file's own bytes.
 pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
+    diff_bytes(root, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The raw stdout of a `git diff` / `git show` for croft to parse. Bytes, not
+/// text: a patch of a file in a legacy code page carries that file's bytes in
+/// its context and changed lines, and only the caller knows the encoding —
+/// the file's tab, or what opening the file would pick (#1242).
+pub(super) fn diff_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let path_str = root
         .to_str()
         .ok_or_else(|| "non-utf8 workspace path".to_string())?;
@@ -65,7 +79,7 @@ pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("failed to spawn git: {e}"))?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();

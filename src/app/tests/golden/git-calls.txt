@@ -106,14 +106,14 @@ git -C <repo> config --get-regexp '^filter\.unspecified\.(clean|smudge|process)$
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> show HEAD:a.txt
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
-## read_file_at_rev
+## read_bytes_at_rev
 git -C <repo> check-attr filter -- a.txt
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> config --get-regexp '^filter\.unspecified\.(clean|smudge|process)$'
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> show v1:./a.txt
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
-## read_file_at_stage
+## read_bytes_at_stage
 git -C <repo> check-attr filter -- a.txt
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> config --get-regexp '^filter\.unspecified\.(clean|smudge|process)$'
@@ -203,7 +203,7 @@ git -C <repo> check-attr filter -- data.dat
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> cat-file --filters HEAD:data.dat
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
-## read_file_at_rev of a filtered file
+## read_bytes_at_rev of a filtered file
 git -C <repo> check-attr filter -- data.dat
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> cat-file --filters 5c56933ed89ba6b159f9d26831a1e8433c7ce3bb:./data.dat
@@ -618,7 +618,7 @@ git -C <repo> rev-parse --git-path rebase-merge --git-path rebase-apply --git-pa
 ## unmerged_paths during a merge
 git -C <repo> diff --no-relative --name-only --diff-filter=U -z
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
-## read_file_at_stage during a merge
+## read_bytes_at_stage during a merge
 git -C <repo> check-attr filter -- a.txt
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 git -C <repo> config --get-regexp '^filter\.unspecified\.(clean|smudge|process)$'

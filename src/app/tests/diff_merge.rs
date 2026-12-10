@@ -836,6 +836,83 @@ fn merge_editor_accepts_toggles_and_manual_edits_update_the_counter() {
     assert_eq!(app.status, "Base pane shown");
 }
 
+/// A CP866 file in a merge conflict opens the three-way merge editor (#253).
+/// Its three sides come from git's index stages, which hold the file's own
+/// bytes: read as UTF-8 every stage was unreadable, and the editor answered
+/// "shared.txt has no merge conflicts" about a file sitting in one.
+#[test]
+fn a_conflict_in_a_cp866_file_opens_the_merge_editor_with_its_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    // The merge editor reads the stages before any tab of the file exists,
+    // so its encoding is the project's declared one — the choice opening the
+    // file makes, and the one the save at the end re-encodes to.
+    std::fs::write(
+        root.join(".editorconfig"),
+        "root = true\n\n[*]\ncharset = cp866\n",
+    )
+    .unwrap();
+    let cp866 = |s: &str| encoding_rs::IBM866.encode(s).0.to_vec();
+    let f = root.join("shared.txt");
+    std::fs::write(&f, cp866("альфа\nбаза\nомега\n")).unwrap();
+    git_ok(root, &["add", "-A"]);
+    git_ok(root, &["commit", "-qm", "base"]);
+    git_ok(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(&f, cp866("альфа\nихняя\nомега\n")).unwrap();
+    git_ok(root, &["commit", "-aqm", "feature edit"]);
+    git_ok(root, &["checkout", "-q", "main"]);
+    std::fs::write(&f, cp866("альфа\nнаша\nомега\n")).unwrap();
+    git_ok(root, &["commit", "-aqm", "main edit"]);
+    assert!(
+        !git_succeeds(root, &["merge", "feature"]),
+        "the merge must conflict for this test"
+    );
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    let idx = wait_for_conflicted_entry(&mut app);
+    app.open_source_control_entry(idx);
+    let mv = app
+        .editor
+        .merge
+        .as_ref()
+        .unwrap_or_else(|| panic!("no merge editor opened: {}", app.status));
+    assert_eq!(
+        mv.ours,
+        vec!["альфа", "наша", "омега"],
+        "our stage, decoded"
+    );
+    assert_eq!(
+        mv.theirs,
+        vec!["альфа", "ихняя", "омега"],
+        "their stage, decoded"
+    );
+    assert_eq!(
+        mv.base,
+        vec!["альфа", "база", "омега"],
+        "the common ancestor, decoded"
+    );
+    // And the way out keeps the promise: the resolution is written back and
+    // staged in the file's own encoding, never as UTF-8 in a CP866 file.
+    app.run_command(crate::widgets::command_palette::Command::MergeAcceptIncoming);
+    app.complete_merge();
+    assert!(app.status.contains("Merge complete"), "{}", app.status);
+    assert_eq!(
+        std::fs::read(&f).unwrap(),
+        cp866("альфа\nихняя\nомега\n"),
+        "the file on disk is still CP866"
+    );
+    let staged = std::process::Command::new("git")
+        .args(["show", ":0:shared.txt"])
+        .current_dir(root)
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(
+        staged,
+        cp866("альфа\nихняя\nомега\n"),
+        "the index holds the resolution in CP866 too"
+    );
+}
 #[test]
 fn merge_editor_works_on_a_marker_only_file_outside_any_merge() {
     let tmp = tempfile::tempdir().unwrap();

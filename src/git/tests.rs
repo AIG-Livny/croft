@@ -466,6 +466,24 @@ fn repo_with_two_hunks(root: &Path) {
     std::fs::write(root.join("f.txt"), edited.join("\n") + "\n").unwrap();
 }
 
+/// `show_commit_file_diff` as text: every fixture here is UTF-8, so the
+/// bytes the patch arrives in need no encoding chosen by hand.
+/// `read_bytes_at_rev` as text: every fixture here is UTF-8, so the bytes a
+/// blob arrives in need no encoding chosen by hand.
+fn rev_text(root: &Path, rev: &str, rel: &str) -> String {
+    String::from_utf8(read_bytes_at_rev(root, rev, rel).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at {rev}: the blob is not UTF-8"))
+}
+/// `read_bytes_at_stage` as text, for the same reason [`rev_text`] is.
+fn stage_text(root: &Path, rel: &str, stage: u8) -> String {
+    String::from_utf8(read_bytes_at_stage(root, rel, stage).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at stage {stage}: the blob is not UTF-8"))
+}
+fn commit_diff_text(root: &Path, hash: &str, rel: &str) -> String {
+    String::from_utf8(show_commit_file_diff(root, hash, rel).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at {hash}: the patch is not UTF-8"))
+}
+
 fn git_stdout(root: &Path, args: &[&str]) -> String {
     let out = test_git_command()
         .args(["-C", root.to_str().unwrap()])
@@ -490,7 +508,7 @@ fn apply_patch_cached_stages_only_the_given_hunk() {
     );
     let range = diff.hunk_range_at(0).unwrap();
     let patch = diff.hunk_patch("f.txt", range);
-    apply_patch(root, &patch, true, false).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap();
     let staged = git_stdout(root, &["diff", "--cached"]);
     assert!(staged.contains("+LINE2"), "hunk 1 must be staged: {staged}");
     assert!(
@@ -503,7 +521,7 @@ fn apply_patch_cached_stages_only_the_given_hunk() {
         "hunk 2 must stay in the working tree: {unstaged}"
     );
     // Round-trip: unstage the same hunk again.
-    apply_patch(root, &patch, true, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, true).unwrap();
     let staged = git_stdout(root, &["diff", "--cached"]);
     assert!(
         staged.trim().is_empty(),
@@ -557,13 +575,13 @@ fn staging_a_hunk_of_an_eol_crlf_file_stores_lf_like_git_add() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let patch = crlf_checkout_with_one_edit(root, "*.bat text eol=crlf\n", &[]);
-    apply_patch(root, &patch, true, false).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap();
     let eol = git_stdout(root, &["ls-files", "--eol", "run.bat"]);
     assert!(eol.starts_with("i/lf "), "the index blob: {eol}");
     let status = git_stdout(root, &["status", "--porcelain", "run.bat"]);
     assert_eq!(status, "M  run.bat\n", "nothing is left unstaged");
     // And back out again: the unstage patch must match the LF index.
-    apply_patch(root, &patch, true, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, true).unwrap();
     assert_eq!(git_stdout(root, &["diff", "--cached"]), "");
 }
 
@@ -572,7 +590,7 @@ fn staging_a_hunk_under_core_autocrlf_stores_lf_like_git_add() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let patch = crlf_checkout_with_one_edit(root, "", &[("core.autocrlf", "true")]);
-    apply_patch(root, &patch, true, false).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap();
     let eol = git_stdout(root, &["ls-files", "--eol", "run.bat"]);
     assert!(eol.starts_with("i/lf "), "the index blob: {eol}");
 }
@@ -584,7 +602,7 @@ fn staging_a_hunk_of_a_file_kept_as_crlf_keeps_its_crs() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let patch = crlf_checkout_with_one_edit(root, "", &[("core.autocrlf", "false")]);
-    apply_patch(root, &patch, true, false).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, true, false).unwrap();
     let eol = git_stdout(root, &["ls-files", "--eol", "run.bat"]);
     assert!(eol.starts_with("i/crlf "), "the index blob: {eol}");
     assert_eq!(
@@ -599,7 +617,7 @@ fn reverting_a_hunk_of_an_eol_crlf_file_writes_crlf_to_the_work_tree() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let patch = crlf_checkout_with_one_edit(root, "*.bat text eol=crlf\n", &[]);
-    apply_patch(root, &patch, false, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, false, true).unwrap();
     assert_eq!(
         std::fs::read(root.join("run.bat")).unwrap(),
         b"echo one\r\necho two\r\necho three\r\necho four\r\n"
@@ -621,7 +639,7 @@ fn apply_patch_reverse_reverts_only_the_given_hunk_in_the_working_tree() {
     );
     let range = diff.hunk_range_at(0).unwrap();
     let patch = diff.hunk_patch("f.txt", range);
-    apply_patch(root, &patch, false, true).unwrap();
+    apply_patch(root, &patch, encoding_rs::UTF_8, false, true).unwrap();
     let after = std::fs::read_to_string(root.join("f.txt")).unwrap();
     assert!(after.contains("line2\n"), "hunk 1 must be reverted");
     assert!(!after.contains("LINE2"), "hunk 1 edit must be gone");
@@ -1468,13 +1486,13 @@ fn a_single_hunk_stages_and_reverts_at_its_own_lines() {
     std::fs::write(p.join("f.txt"), &work_text).unwrap();
     // The later hunk alone: `cz` after HEAD line 9, context a/c around it.
     let patch = "--- a/f.txt\n+++ b/f.txt\n@@ -9,2 +12,3 @@\n a\n+cz\n c\n";
-    apply_patch(p, patch, true, false).unwrap();
+    apply_patch(p, patch, encoding_rs::UTF_8, true, false).unwrap();
     let staged = sh_git(p, &["show", ":f.txt"]);
     let mut want: Vec<&str> = head.lines().collect();
     want.insert(9, "cz");
     assert_eq!(staged, want.join("\n") + "\n", "staged at HEAD line 9");
     sh_git(p, &["reset", "-q"]);
-    apply_patch(p, patch, false, true).unwrap();
+    apply_patch(p, patch, encoding_rs::UTF_8, false, true).unwrap();
     let reverted = std::fs::read_to_string(p.join("f.txt")).unwrap();
     let mut want: Vec<&str> = work_text.lines().collect();
     want.remove(12);
@@ -2678,7 +2696,7 @@ fn git_diff_views_ignore_a_color_always_config() {
     let commit = show_commit(p, "HEAD").unwrap();
     assert!(commit.starts_with("commit "), "{commit:?}");
     assert!(!commit.contains('\x1b'), "{commit:?}");
-    let file = show_commit_file_diff(p, "HEAD", "seed.txt").unwrap();
+    let file = commit_diff_text(p, "HEAD", "seed.txt");
     assert!(!file.contains('\x1b'), "{file:?}");
     assert!(!diff_previous_commit(p).unwrap().contains('\x1b'));
 }
@@ -2952,7 +2970,7 @@ fn a_commit_from_before_a_rename_shows_its_diff_under_the_old_name() {
     let edit = git(&["rev-parse", "--short", "HEAD"]);
     git(&["mv", "old.txt", "new.txt"]);
     git(&["commit", "-qm", "rename"]);
-    let diff = show_commit_file_diff(p, &edit, "new.txt").unwrap();
+    let diff = commit_diff_text(p, &edit, "new.txt");
     assert!(diff.contains("+FOUR"), "{diff}");
 }
 
@@ -3191,7 +3209,7 @@ fn a_commits_file_diff_comes_from_the_repo_below_the_workspace_root() {
     std::fs::create_dir(&sub).unwrap();
     init_repo_with_commit(&sub);
     pin_diff_prefixes(&sub);
-    let raw = show_commit_file_diff(tmp.path(), "HEAD", "sub/seed.txt").unwrap();
+    let raw = commit_diff_text(tmp.path(), "HEAD", "sub/seed.txt");
     assert!(raw.contains("diff --git a/seed.txt b/seed.txt"), "{raw}");
     assert!(raw.lines().any(|l| l == "+two"), "{raw}");
 }
@@ -4062,7 +4080,7 @@ fn staging_a_hunk_of_a_filtered_file_is_refused_and_leaves_the_index() {
     filtered_repo(tmp.path());
     let before = sh_git(tmp.path(), &["show", ":data.txt"]);
     let patch = head_vs_work_patch(tmp.path(), "data.txt");
-    let err = apply_patch(tmp.path(), &patch, true, false).unwrap_err();
+    let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap_err();
     assert_eq!(
         err,
         "data.txt uses the rot13 filter: stage the whole file, not a part"
@@ -4072,7 +4090,7 @@ fn staging_a_hunk_of_a_filtered_file_is_refused_and_leaves_the_index() {
         before,
         "index untouched"
     );
-    let err = apply_patch(tmp.path(), &patch, true, true).unwrap_err();
+    let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, true).unwrap_err();
     assert!(
         err.contains("unstage the whole file"),
         "unstaging is refused too: {err}"
@@ -4084,7 +4102,7 @@ fn reverting_a_hunk_of_a_filtered_file_says_why_it_cannot() {
     let tmp = TempDir::new().unwrap();
     filtered_repo(tmp.path());
     let patch = head_vs_work_patch(tmp.path(), "data.txt");
-    let err = apply_patch(tmp.path(), &patch, false, true).unwrap_err();
+    let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, false, true).unwrap_err();
     assert_eq!(
         err,
         "data.txt uses the rot13 filter: discard the whole file, not a part"
@@ -4116,12 +4134,12 @@ fn a_filtered_files_past_versions_read_as_the_file_not_what_git_stores() {
     // past commit, and the merge editor's sides had the same gap.
     let tmp = TempDir::new().unwrap();
     filtered_history(tmp.path());
-    let past = read_file_at_rev(tmp.path(), "HEAD~1", "data.txt").unwrap();
+    let past = rev_text(tmp.path(), "HEAD~1", "data.txt");
     assert!(past.starts_with("row 1\n"), "{past}");
     assert!(past.contains("row 5\n") && !past.contains("FIVE"), "{past}");
-    let now = read_file_at_rev(tmp.path(), "HEAD", "data.txt").unwrap();
+    let now = rev_text(tmp.path(), "HEAD", "data.txt");
     assert!(now.contains("row FIVE\n"), "{now}");
-    let staged = read_file_at_stage(tmp.path(), "data.txt", 0).unwrap();
+    let staged = stage_text(tmp.path(), "data.txt", 0);
     assert_eq!(staged, now, "an index stage reads through the filter too");
 }
 
@@ -4130,7 +4148,7 @@ fn a_filtered_files_timeline_diff_shows_what_changed_in_the_file() {
     let tmp = TempDir::new().unwrap();
     filtered_history(tmp.path());
     let hash = sh_git(tmp.path(), &["rev-parse", "--short", "HEAD"]);
-    let raw = show_commit_file_diff(tmp.path(), hash.trim(), "data.txt").unwrap();
+    let raw = commit_diff_text(tmp.path(), hash.trim(), "data.txt");
     assert!(
         raw.starts_with("commit ") && raw.contains("    Rename row 5\n\ndiff --git"),
         "the commit header an unfiltered file's diff carries: {raw}"
@@ -4157,7 +4175,7 @@ fn a_filtered_files_timeline_diff_shows_what_changed_in_the_file() {
 
     // The commit that added the file: every line is new, nothing fails.
     let first = sh_git(tmp.path(), &["rev-parse", "--short", "HEAD~1"]);
-    let raw = show_commit_file_diff(tmp.path(), first.trim(), "data.txt").unwrap();
+    let raw = commit_diff_text(tmp.path(), first.trim(), "data.txt");
     let lines = changed_lines(&raw);
     assert_eq!(lines.len(), 12, "{raw}");
     assert_eq!(lines[0], "+row 1");
@@ -4169,11 +4187,11 @@ fn an_unfiltered_files_history_reads_exactly_as_git_shows_it() {
     filtered_history(tmp.path());
     assert_eq!(path_filter(tmp.path(), "notes.md"), None, "precondition");
     assert_eq!(
-        read_file_at_rev(tmp.path(), "HEAD~1", "notes.md").unwrap(),
+        rev_text(tmp.path(), "HEAD~1", "notes.md"),
         sh_git(tmp.path(), &["show", "HEAD~1:notes.md"])
     );
     let hash = sh_git(tmp.path(), &["rev-parse", "--short", "HEAD"]);
-    let raw = show_commit_file_diff(tmp.path(), hash.trim(), "notes.md").unwrap();
+    let raw = commit_diff_text(tmp.path(), hash.trim(), "notes.md");
     assert_eq!(
         raw,
         app_git_out(tmp.path(), &["show", hash.trim(), "--", "notes.md"]),
@@ -4195,7 +4213,7 @@ fn a_driver_named_like_a_check_attr_state_is_still_a_filter() {
         let head = read_file_at_head(tmp.path(), "data.txt").unwrap();
         assert_eq!(head.lines().next(), Some("row 1"), "{name}");
         let patch = head_vs_work_patch(tmp.path(), "data.txt");
-        let err = apply_patch(tmp.path(), &patch, true, false).unwrap_err();
+        let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap_err();
         assert!(err.contains(&format!("the {name} filter")), "{err}");
     }
 }
@@ -4224,7 +4242,7 @@ fn an_unfiltered_file_beside_a_filtered_one_still_stages_a_hunk() {
     let tmp = TempDir::new().unwrap();
     filtered_repo(tmp.path());
     let patch = head_vs_work_patch(tmp.path(), "notes.md");
-    apply_patch(tmp.path(), &patch, true, false).unwrap();
+    apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap();
     assert!(sh_git(tmp.path(), &["diff", "--cached"]).contains("+row FIVE"));
 }
 

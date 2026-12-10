@@ -44,7 +44,17 @@ pub fn diff_previous_commit(root: &Path) -> Result<String, String> {
     diff_text(root, &["diff", "HEAD~1"])
 }
 
+/// `diff_text`, reading a diff as text: fine for a UTF-8 file, a guess for
+/// every other encoding, since the patch quotes the file's own bytes.
 pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
+    diff_bytes(root, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The raw stdout of a `git diff` / `git show` for croft to parse. Bytes, not
+/// text: a patch of a file in a legacy code page carries that file's bytes in
+/// its context and changed lines, and only the caller knows the encoding —
+/// the file's tab, or what opening the file would pick (#1242).
+pub(super) fn diff_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let path_str = root
         .to_str()
         .ok_or_else(|| "non-utf8 workspace path".to_string())?;
@@ -65,7 +75,7 @@ pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("failed to spawn git: {e}"))?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();

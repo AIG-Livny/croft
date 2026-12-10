@@ -8361,6 +8361,48 @@ fn a_windows_1252_file_opens_its_source_control_diff() {
     assert_eq!(changed, 1, "only the added line differs");
 }
 
+/// CP866 (DOS Cyrillic) diffs the same way: the tab's picked encoding
+/// decodes both sides, and the diff carries it for its own re-decodes.
+#[test]
+fn a_cp866_file_opens_its_source_control_diff() {
+    let (tmp, f) = encoded_repo("cp866.txt", CP866_HEAD, CP866_ADDED);
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor
+        .reopen_with_encoding(encoding_rs::IBM866)
+        .unwrap();
+    wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "cp866.txt")
+    });
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "cp866.txt")
+        .unwrap();
+    app.open_source_control_entry(idx);
+    let diff = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap_or_else(|| panic!("no diff opened: {}", app.status));
+    assert_eq!(diff.left_lines[1], "Город;Москва");
+    assert_eq!(
+        diff.right_lines.last().map(String::as_str),
+        Some("Привет;мир")
+    );
+    assert_eq!(diff.text_encoding, encoding_rs::IBM866);
+    let changed = diff
+        .rows
+        .iter()
+        .filter(|r| !matches!(r, crate::diff::DiffRow::Equal { .. }))
+        .count();
+    assert_eq!(changed, 1, "only the added line differs");
+}
+
 /// With no tab open, the file is decoded the way opening it would: a BOM
 /// names its encoding, so a closed UTF-16 file still opens its diff.
 #[test]
@@ -8388,12 +8430,214 @@ fn a_closed_utf16_file_opens_its_source_control_diff() {
     assert_eq!(diff.right_lines.last().map(String::as_str), Some("three"));
 }
 
-/// Staging a hunk writes the diff's decoded text back as a patch, which for
-/// a non-UTF-8 file would put UTF-8 bytes into a windows-1252 blob: refused,
-/// and the index is left alone.
+/// A commit's own diff — the TIMELINE row and the inline blame's `Open Commit
+/// for Line` both land in this view — reads a CP866 file in CP866. `git show`
+/// prints the file's bytes inside the patch, so reading the patch as UTF-8
+/// turned its Cyrillic lines into replacement characters.
 #[test]
-fn staging_a_hunk_in_a_non_utf8_diff_is_refused() {
+fn a_commit_diff_of_a_cp866_file_reads_in_cp866() {
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("menu.rc");
+    std::fs::write(&f, CP866_HEAD).unwrap();
+    git_ok(root, &["add", "menu.rc"]);
+    git_ok(root, &["commit", "-qm", "names"]);
+    std::fs::write(&f, [CP866_HEAD, CP866_ADDED].concat()).unwrap();
+    git_ok(root, &["add", "menu.rc"]);
+    git_ok(root, &["commit", "-qm", "greeting"]);
+    let hash = git_stdout(root, &["rev-parse", "HEAD"]);
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor
+        .reopen_with_encoding(encoding_rs::IBM866)
+        .unwrap();
+    app.open_timeline_diff(f.clone(), hash.clone());
+    crate::test_budget::await_spawned(
+        std::time::Duration::from_secs(10),
+        "the commit's diff to open",
+        || {
+            app.drain_git_view();
+            app.editor.diff.is_some()
+        },
+    );
+    let diff = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap_or_else(|| panic!("no diff opened: {}", app.status));
+    let left: Vec<&str> = diff.left_lines.iter().map(String::as_str).collect();
+    let right: Vec<&str> = diff.right_lines.iter().map(String::as_str).collect();
+    assert_eq!(
+        diff.text_encoding,
+        encoding_rs::IBM866,
+        "the view knows what it decoded"
+    );
+    assert!(right.contains(&"Привет;мир"), "the added row: {right:?}");
+    assert!(
+        left.contains(&"Город;Москва") && right.contains(&"Город;Москва"),
+        "the unchanged row either side: {left:?} / {right:?}"
+    );
+    assert!(
+        !left
+            .iter()
+            .chain(right.iter())
+            .any(|l| l.contains('\u{fffd}')),
+        "no replacement characters survived: {left:?} / {right:?}"
+    );
+}
+/// A CP866 file scrubs through its history as its own text. The scrubber read
+/// each commit's blob as UTF-8, and a blob that would not read was a version
+/// the commit never had — so the slider showed "did not exist at this commit"
+/// over a file that had been there all along, and **Open here** and **Diff to
+/// working tree** had nothing to open.
+#[test]
+fn a_scrubbed_cp866_file_shows_its_text_rather_than_a_missing_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    let f = root.join("menu.rc");
+    std::fs::write(&f, CP866_HEAD).unwrap();
+    git_ok(root, &["add", "menu.rc"]);
+    git_ok(root, &["commit", "-q", "-m", "names"]);
+    std::fs::write(&f, [CP866_HEAD, CP866_ADDED].concat()).unwrap();
+    git_ok(root, &["commit", "-q", "-am", "greeting"]);
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open(&f).unwrap();
+    app.editor
+        .reopen_with_encoding(encoding_rs::IBM866)
+        .unwrap();
+    let rows = vec!["name;city", "Город;Москва", "Привет;мир"];
+    app.scrub_history();
+    assert!(app.handle_scrubber_key(KeyCode::Left), "to HEAD");
+    settle_scrub_view(&mut app);
+    let view = app
+        .scrub
+        .view
+        .as_ref()
+        .unwrap_or_else(|| panic!("no historical view at HEAD: {}", app.status));
+    assert_eq!(view.lines, rows, "the commit's text, decoded");
+    // **Open here** (#371) takes the same read through `scrubbed_file`.
+    app.scrub_open_here();
+    assert_eq!(
+        app.editor.lines, rows,
+        "the opened tab holds the version, not a note: {}",
+        app.status
+    );
+}
+/// A deleted CP866 file still shows what was deleted. The deletion view read
+/// the HEAD blob as UTF-8, so clicking such a file's row in Source Control
+/// answered "git show HEAD failed: menu.rc at HEAD is not UTF-8" and opened
+/// nothing at all.
+#[test]
+fn a_deleted_cp866_file_opens_its_deletion_view_in_cp866() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    // A deleted file has no open tab to ask, so its encoding is the one
+    // opening it would have picked: here, the project's declared one.
+    std::fs::write(
+        root.join(".editorconfig"),
+        "root = true\n\n[*]\ncharset = cp866\n",
+    )
+    .unwrap();
+    let f = root.join("menu.rc");
+    std::fs::write(&f, CP866_HEAD).unwrap();
+    git_ok(root, &["add", ".editorconfig", "menu.rc"]);
+    git_ok(root, &["commit", "-q", "-m", "names"]);
+    std::fs::remove_file(&f).unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.source_control.entries = vec![ChangeEntry {
+        path: "menu.rc".into(),
+        kind: ChangeKind::Deleted,
+        ..Default::default()
+    }];
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.open_source_control_entry(0);
+    let diff = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap_or_else(|| panic!("the deletion's view did not open: {}", app.status));
+    assert_eq!(
+        diff.text_encoding,
+        encoding_rs::IBM866,
+        "the view knows what it decoded"
+    );
+    let rows: Vec<&str> = diff.left_lines.iter().map(String::as_str).collect();
+    assert!(rows.contains(&"Город;Москва"), "what was deleted: {rows:?}");
+    assert!(
+        !rows.iter().any(|l| l.contains('\u{fffd}')),
+        "no replacement characters survived: {rows:?}"
+    );
+}
+/// A CP866 hunk stage: the patch must reach `git apply` in the file's own
+/// encoding so the index receives the added Cyrillic line as CP866 bytes —
+/// never as UTF-8 bytes dropped into a CP866 blob.
+#[test]
+fn a_hunk_of_a_cp866_file_stages_in_cp866() {
+    // HEAD is ASCII, so the hunk's context lines match byte-wise either way
+    // and the patch lands in the index; only the added Cyrillic line shows
+    // which encoding travelled.
+    let head = b"total=100\nsales=42\n";
+    let added = b"\xaa\xab\xa8\xa5\xad\xe2\x3d\x88\xa2\xa0\xad\n"; // "клиент=Иван" in CP866
+    let mut expected = head.to_vec();
+    expected.extend_from_slice(added);
+    let (tmp, f) = encoded_repo("cp866.txt", head, added);
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor
+        .reopen_with_encoding(encoding_rs::IBM866)
+        .unwrap();
+    wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "cp866.txt")
+    });
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "cp866.txt")
+        .unwrap();
+    app.open_source_control_entry(idx);
+    assert!(app.editor.diff.is_some(), "{}", app.status);
+    // Click the added line so the caret lands on the hunk.
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.start_selection(crate::widgets::diff::DiffSide::Right, 2, 0);
+    }
+    app.stage_hunk_at_caret();
+    let staged = std::process::Command::new("git")
+        .args(["show", ":0:cp866.txt"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap()
+        .stdout;
+    let hex = |b: &[u8]| {
+        b.iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        staged,
+        expected,
+        "the index must hold the hunk in CP866; status {:?}; index bytes: {}",
+        app.status,
+        hex(&staged)
+    );
+}
+
+/// The harder variant: a CP1252 file whose HEAD context lines are legacy
+/// bytes themselves. The re-encoded patch must match them exactly — an
+/// ASCII-only context would pass even if only the added lines were encoded.
+#[test]
+fn a_hunk_of_a_windows_1252_file_stages_in_windows_1252() {
     let (tmp, f) = encoded_repo("latin1.txt", LATIN1_HEAD, LATIN1_ADDED);
+    let mut expected = LATIN1_HEAD.to_vec();
+    expected.extend_from_slice(LATIN1_ADDED);
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.editor.open_pinned(&f).unwrap();
     app.editor
@@ -8412,12 +8656,137 @@ fn staging_a_hunk_in_a_non_utf8_diff_is_refused() {
         .position(|e| e.path == "latin1.txt")
         .unwrap();
     app.open_source_control_entry(idx);
-    assert!(app.editor.diff.is_some(), "{}", app.status);
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.start_selection(crate::widgets::diff::DiffSide::Right, 3, 0);
+    }
     app.stage_hunk_at_caret();
-    assert!(app.status.contains("windows-1252"), "{}", app.status);
+    assert_eq!(app.status, "Staged hunk in latin1.txt");
+    let staged = std::process::Command::new("git")
+        .args(["show", ":0:latin1.txt"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(staged, expected, "the index must hold the hunk in CP1252");
+}
+
+/// Unstaging (`U`) reverses a CP866 hunk just as faithfully: the reverse
+/// patch travels in CP866 too, and the HEAD/index reads decode it, so the
+/// index falls back to exactly HEAD's bytes.
+#[test]
+fn a_hunk_of_a_cp866_file_unstages_in_cp866() {
+    let head = b"total=100\nsales=42\n";
+    let added = b"\xaa\xab\xa8\xa5\xad\xe2\x3d\x88\xa2\xa0\xad\n"; // "клиент=Иван"
+    let (tmp, f) = encoded_repo("cp866.txt", head, added);
+    git_succeeds(tmp.path(), &["add", "cp866.txt"]); // the whole file is staged
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor
+        .reopen_with_encoding(encoding_rs::IBM866)
+        .unwrap();
+    wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "cp866.txt")
+    });
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "cp866.txt")
+        .unwrap();
+    app.open_source_control_entry(idx);
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.start_selection(crate::widgets::diff::DiffSide::Right, 2, 0);
+    }
+    app.unstage_hunk_at_caret();
+    assert_eq!(app.status, "Unstaged hunk in cp866.txt");
+    let staged = std::process::Command::new("git")
+        .args(["show", ":0:cp866.txt"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(staged, head, "the index must be back to HEAD's bytes");
+}
+
+/// Revert Hunk on a CP866 file restores the working tree in CP866: the
+/// reverse patch is fed to `git apply -R` in the file's own encoding, so it
+/// finds its context and the Cyrillic line disappears whole.
+#[test]
+fn a_hunk_of_a_cp866_file_reverts_in_cp866() {
+    let head = b"total=100\nsales=42\n";
+    let added = b"\xaa\xab\xa8\xa5\xad\xe2\x3d\x88\xa2\xa0\xad\n"; // "клиент=Иван"
+    let (tmp, f) = encoded_repo("cp866.txt", head, added);
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor
+        .reopen_with_encoding(encoding_rs::IBM866)
+        .unwrap();
+    wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "cp866.txt")
+    });
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "cp866.txt")
+        .unwrap();
+    app.open_source_control_entry(idx);
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.start_selection(crate::widgets::diff::DiffSide::Right, 2, 0);
+    }
+    app.request_revert_hunk_at_caret();
+    assert!(app.pending_revert_hunk.is_some(), "{}", app.status);
+    app.confirm_pending_revert_hunk();
+    assert_eq!(app.status, "Reverted hunk in cp866.txt");
+    assert_eq!(std::fs::read(&f).unwrap(), head);
+}
+
+/// UTF-16 stays refused — the one encoding hunk actions genuinely cannot
+/// patch: `git apply` parses its patch's structural lines as plain bytes,
+/// and UTF-16 has a NUL in every ASCII unit, so no patch could address it.
+/// The index is left alone and the message names the whole-file route.
+#[test]
+fn hunk_actions_refuse_a_utf16_file_and_leave_the_index_alone() {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let head = [&[0xff, 0xfe][..], &utf16("one\ntwo\n")].concat();
+    let (tmp, f) = encoded_repo("app.rc", &head, &utf16("three\n"));
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap(); // the BOM names UTF-16LE
+    assert_eq!(app.editor.encoding, encoding_rs::UTF_16LE);
+    wait_for_changes(&mut app, |a| {
+        a.source_control.entries.iter().any(|e| e.path == "app.rc")
+    });
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "app.rc")
+        .unwrap();
+    app.open_source_control_entry(idx);
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.start_selection(crate::widgets::diff::DiffSide::Right, 2, 0);
+    }
+    app.stage_hunk_at_caret();
+    let msg = app.status.to_lowercase();
+    assert!(
+        msg.contains("utf-16le") && msg.contains("stage the whole file"),
+        "the refusal must name the encoding and the whole-file route, got {:?}",
+        app.status
+    );
     assert_eq!(
         git_stdout_untrimmed(tmp.path(), &["diff", "--cached", "--name-only"]),
-        ""
+        "",
+        "the refusal must leave the index alone"
     );
 }
 

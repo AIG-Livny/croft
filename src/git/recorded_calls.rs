@@ -243,10 +243,10 @@ fn child_records_every_git_call() {
     s.step("read_file_at_head");
     let _ = read_bytes_at_head(&repo, "a.txt");
     s.step("read_bytes_at_head");
-    let _ = read_file_at_rev(&repo, "v1", "a.txt");
-    s.step("read_file_at_rev");
-    let _ = read_file_at_stage(&repo, "a.txt", 2);
-    s.step("read_file_at_stage");
+    let _ = read_bytes_at_rev(&repo, "v1", "a.txt");
+    s.step("read_bytes_at_rev");
+    let _ = read_bytes_at_stage(&repo, "a.txt", 2);
+    s.step("read_bytes_at_stage");
     let _ = remerge_diff3(&repo, "a.txt");
     s.step("remerge_diff3");
     let _ = query(&repo);
@@ -301,12 +301,14 @@ fn child_records_every_git_call() {
     let read = read_file_at_head(&repo, "data.dat");
     assert_eq!(read.as_deref(), Ok("filtered\n"));
     s.step("read_file_at_head of a filtered file");
-    let read = read_file_at_rev(&repo, &filtered, "data.dat");
+    let read = read_bytes_at_rev(&repo, &filtered, "data.dat")
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
     assert_eq!(read.as_deref(), Ok("filtered\n"));
-    s.step("read_file_at_rev of a filtered file");
+    s.step("read_bytes_at_rev of a filtered file");
     let diff = show_commit_file_diff(&repo, &filtered, "data.dat");
     assert!(
-        diff.as_ref().is_ok_and(|d| d.contains("+filtered")),
+        diff.as_ref()
+            .is_ok_and(|d| String::from_utf8_lossy(d).contains("+filtered")),
         "{diff:?}"
     );
     s.step("show_commit_file_diff of a filtered file");
@@ -328,11 +330,11 @@ fn child_records_every_git_call() {
     let _ = discard_path(&repo, "b.txt", false, true);
     s.step("discard_path staged");
     let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n more\n+patched\n";
-    let _ = apply_patch(&repo, patch, false, false);
+    let _ = apply_patch(&repo, patch, encoding_rs::UTF_8, false, false);
     s.step("apply_patch");
-    let _ = apply_patch(&repo, patch, true, false);
+    let _ = apply_patch(&repo, patch, encoding_rs::UTF_8, true, false);
     s.step("apply_patch cached");
-    let _ = apply_patch(&repo, patch, true, true);
+    let _ = apply_patch(&repo, patch, encoding_rs::UTF_8, true, true);
     s.step("apply_patch cached reverse");
     let _ = stage_all(&repo);
     s.step("stage_all");
@@ -546,8 +548,8 @@ fn child_records_every_git_call() {
     s.step("repo_operation during a merge");
     let _ = unmerged_paths(&repo);
     s.step("unmerged_paths during a merge");
-    let _ = read_file_at_stage(&repo, "a.txt", 3);
-    s.step("read_file_at_stage during a merge");
+    let _ = read_bytes_at_stage(&repo, "a.txt", 3);
+    s.step("read_bytes_at_stage during a merge");
     let _ = remerge_diff3(&repo, "a.txt");
     s.step("remerge_diff3 during a merge");
     let _ = refuse_unmerged(&repo);

@@ -1336,6 +1336,8 @@ struct PendingDiscard {
 struct PendingRevertHunk {
     rel_path: String,
     patch: String,
+    /// The file's encoding: the patch reaches `git apply` re-encoded in it.
+    encoding: &'static encoding_rs::Encoding,
 }
 
 /// A save refused because the file's encoding cannot hold the buffer

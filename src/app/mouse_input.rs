@@ -1278,6 +1278,13 @@ impl App {
             }
             return;
         }
+        // The hunk peek sits over the editor without being modal: its three
+        // buttons answer presses, a press anywhere else retires it (and is
+        // swallowed, so it never also moves the caret), and the wheel
+        // scrolls its body — all before the editor sees the event.
+        if self.hunk_peek.is_some() && self.handle_hunk_peek_mouse(m.kind, m.column, m.row) {
+            return;
+        }
         // The history scrubber's slider (#371): a press on the track seeks
         // there, and a drag that started on it keeps seeking wherever the
         // pointer goes, so the handle can be dragged off the row and back.
@@ -3465,6 +3472,13 @@ impl App {
                         self.debug_toggle_breakpoint_line(line0 + 1);
                         self.gesture = Some(Gesture::BreakpointLane);
                         self.poke_cursor();
+                        return;
+                    }
+                    // A click on a git change bar opens the hunk peek on
+                    // that hunk — VS Code's inline change — and a second
+                    // click on the same bar retires it. A bar with no mark
+                    // yet (git info still landing) keeps the plain caret.
+                    if m.modifiers.is_empty() && self.hunk_peek_click(m.column, m.row) {
                         return;
                     }
                     // A press on a line number selects that line, and a drag

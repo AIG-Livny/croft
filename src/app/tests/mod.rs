@@ -1037,6 +1037,33 @@ fn app_with_change_bars() -> (App, tempfile::TempDir) {
     (app, tmp)
 }
 
+/// `value_1`..`value_30` committed, then lines 3, 15 and 28 changed: the
+/// changes sit a screen apart, so a peek has to fold long quiet runs between
+/// them and carries more rows than its body shows.
+fn app_with_distant_change_bars() -> (App, tempfile::TempDir) {
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("v.txt");
+    let body: String = (1..=30).map(|i| format!("value_{i}\n")).collect();
+    std::fs::write(&f, &body).unwrap();
+    git_ok(root, &["add", "v.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "values"]);
+    let edited: String = (1..=30)
+        .map(|i| match i {
+            3 => String::from("value_THREE\n"),
+            15 => String::from("value_FIFTEEN\n"),
+            28 => String::from("value_TWENTY_EIGHT\n"),
+            _ => format!("value_{i}\n"),
+        })
+        .collect();
+    std::fs::write(&f, edited).unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.sync_git_gutters();
+    (app, tmp)
+}
+
 /// Drain the network git operation in flight until it lands.
 fn wait_for_git_net(app: &mut App) {
     crate::test_budget::await_spawned(

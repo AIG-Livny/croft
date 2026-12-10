@@ -2418,6 +2418,28 @@ impl App {
                 frame.render_widget(&*popup, area);
             }
         }
+        // The hunk peek: one hunk's diff with stage / revert / close buttons,
+        // opened by a click on a git change bar. A tab switch retires it
+        // before it can annotate the wrong file.
+        if self
+            .hunk_peek
+            .as_ref()
+            .is_some_and(|p| self.editor.path.as_deref() != Some(p.path.as_path()))
+        {
+            self.hunk_peek = None;
+        }
+        if let Some(peek) = self.hunk_peek.as_mut() {
+            peek.theme = self.theme;
+            peek.pointer = self.pointer_cell;
+            // The pane it was opened over, so the panel is as wide as the
+            // file it belongs to and its rows line up with the file's.
+            peek.pane = self.editor.last_inner;
+            let area = peek.area_for(frame.area());
+            peek.last_area = area;
+            if area.width > 0 && area.height > 0 {
+                frame.render_widget(&mut *peek, area);
+            }
+        }
         if self.has_any_overlay_to_render() {
             self.render_active_overlays(frame, scm_drawn);
         }

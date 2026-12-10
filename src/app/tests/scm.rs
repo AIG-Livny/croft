@@ -7450,6 +7450,662 @@ fn hunk_actions_refuse_a_utf16_file_and_leave_the_index_alone() {
     );
 }
 
+/// A click on the git change bar opens the hunk peek over it: the file's
+/// change set, the mark's line, and — unstaged — the stage button armed. A
+/// second click on the same bar retires it.
+#[test]
+fn clicking_a_change_bar_opens_the_hunk_peek() {
+    let (mut app, _t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let y = app.editor.last_inner.y + 4; // line 5: value_5 -> value_FIVE
+    click_and_release(&mut app, bar_x, y);
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("the bar click opened the peek");
+    assert_eq!(peek.line, 4);
+    assert_eq!(peek.path, app.editor.path.clone().unwrap());
+    let body: Vec<String> = peek.lines.iter().map(|l| l.text.clone()).collect();
+    assert!(body.contains(&"value_5".to_string()), "{body:?}");
+    assert!(body.contains(&"value_FIVE".to_string()), "{body:?}");
+    assert!(
+        body.contains(&"value_7".to_string()),
+        "context below, {body:?}"
+    );
+    assert!(
+        body.contains(&"value_9".to_string()),
+        "the wheel reaches the file's other changes, so they are in it: {body:?}"
+    );
+    assert!(
+        !body.contains(&"value_1".to_string()),
+        "rows before the first hunk stay out: {body:?}"
+    );
+    assert!(!peek.staged, "an unstaged hunk shows the + button");
+    assert!(peek.label.contains("line 5"), "{}", peek.label);
+    // A second click on the same bar retires it.
+    click_and_release(&mut app, bar_x, y);
+    assert!(
+        app.hunk_peek.is_none(),
+        "the same bar toggles the peek shut"
+    );
+}
+
+/// The peek's `+` stages exactly that hunk through the keyboard command's
+/// own machinery, then retires the peek — VS Code's staging behaviour.
+#[test]
+fn the_hunk_peek_stage_button_stages_that_hunk_and_retires_the_peek() {
+    let (mut app, t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some(), "{}", app.status);
+    draw(&mut app, 100, 30); // paint the peek, so its buttons have cells
+    let stage = app.hunk_peek.as_ref().unwrap().btn_stage;
+    assert_eq!(stage.width, 1, "the + button was painted");
+    super::press(
+        &mut app,
+        crossterm::event::MouseButton::Left,
+        (stage.x, stage.y),
+    );
+    assert!(app.hunk_peek.is_none(), "staging retires the peek");
+    let staged = git_stdout(t.path(), &["diff", "--cached"]);
+    assert!(staged.contains("+value_FIVE"), "{staged}\n{}", app.status);
+    assert!(
+        !staged.contains("-value_9"),
+        "only the peeked hunk is staged: {staged}"
+    );
+}
+
+/// The peek's `↩` reverts on the spot: no confirm in the way, since the
+/// pointer is already on the button. The other change is left alone.
+#[test]
+fn the_hunk_peek_revert_button_restores_the_hunk_without_asking() {
+    let (mut app, t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some(), "{}", app.status);
+    draw(&mut app, 100, 30);
+    let revert = app.hunk_peek.as_ref().unwrap().btn_revert;
+    assert_eq!(revert.width, 1, "the revert button was painted");
+    super::press(
+        &mut app,
+        crossterm::event::MouseButton::Left,
+        (revert.x, revert.y),
+    );
+    assert!(app.hunk_peek.is_none(), "the peek retires on the way out");
+    assert!(
+        app.pending_revert_hunk.is_none(),
+        "no confirm waits behind it: {}",
+        app.status
+    );
+    assert!(
+        app.status.contains("Reverted hunk in v.txt"),
+        "{}",
+        app.status
+    );
+    let disk = std::fs::read_to_string(t.path().join("v.txt")).unwrap();
+    assert!(
+        disk.contains("value_5\n") && !disk.contains("value_FIVE"),
+        "{disk}"
+    );
+    assert!(!disk.contains("value_9\n"), "the other hunk stays");
+}
+
+/// The peek is a glance: `✕`, a click anywhere outside (swallowed, so the
+/// caret never jumps under the closing click), and any key all retire it.
+#[test]
+fn the_hunk_peek_retires_on_close_click_outside_or_any_key() {
+    let (mut app, _t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    draw(&mut app, 100, 30);
+    let close = app.hunk_peek.as_ref().unwrap().btn_close;
+    super::press(
+        &mut app,
+        crossterm::event::MouseButton::Left,
+        (close.x, close.y),
+    );
+    assert!(app.hunk_peek.is_none(), "the ✕ closes it");
+
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some());
+    let before = (app.editor.cursor_row, app.editor.cursor_col);
+    click_and_release(&mut app, bar_x, bar_y + 8);
+    assert!(app.hunk_peek.is_none(), "a click outside retires it");
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        before,
+        "the closing click is swallowed, not clicked through"
+    );
+
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some());
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::empty()))
+        .unwrap();
+    assert!(app.hunk_peek.is_none(), "Esc retires it");
+}
+
+/// A long run of unchanged rows between two hunks folds into one marker
+/// saying what it stands for, and clicking a bar far down the file opens the
+/// body on that change rather than at the top of the change set.
+#[test]
+fn a_long_unchanged_run_folds_and_the_lower_bar_opens_scrolled_to_it() {
+    let (mut app, _t) = app_with_distant_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+
+    // Line 15 is the middle change, the lowest bar this window can show.
+    let lower = app.editor.last_inner.y + 14;
+    click_and_release(&mut app, bar_x, lower);
+    // The body can only centre itself once it knows its own height, which
+    // is the first paint.
+    draw(&mut app, 100, 30);
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("the lower bar opened the peek too");
+    let body: Vec<String> = peek.lines.iter().map(|l| l.text.clone()).collect();
+    assert!(
+        body.iter().any(|l| l.contains("unchanged")),
+        "eleven quiet rows fold to one marker: {body:?}"
+    );
+    assert!(body.contains(&"value_FIFTEEN".to_string()), "{body:?}");
+    assert!(
+        body.contains(&"value_TWENTY_EIGHT".to_string()),
+        "the wheel reaches the change a screen below too: {body:?}"
+    );
+    assert_eq!(
+        peek.lines[peek.focus].text, "value_15",
+        "the peek is aimed at the row that was clicked, so its buttons are too"
+    );
+    assert!(
+        peek.scroll > 0,
+        "the body opened at the clicked change, not at the file's first hunk"
+    );
+    assert!(
+        peek.lines[usize::from(peek.scroll)..]
+            .iter()
+            .any(|l| l.text.contains("value_FIFTEEN")),
+        "the clicked change is on screen, not off the bottom"
+    );
+}
+/// The panel is as wide as the editor pane it was opened over, so its rows
+/// line up with the file's columns, and its own gutter numbers each row on
+/// both sides: HEAD's over the file's.
+#[test]
+fn the_hunk_peek_spans_the_editor_pane_and_numbers_both_sides() {
+    let (mut app, _t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    draw(&mut app, 100, 30);
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("the bar click opened the peek");
+    assert_eq!(
+        (peek.last_area.x, peek.last_area.width),
+        (app.editor.last_inner.x, app.editor.last_inner.width),
+        "the panel takes the pane's width"
+    );
+    let numbers: Vec<(Option<usize>, Option<usize>)> =
+        peek.lines.iter().map(|l| (l.old, l.new)).collect();
+    let removed = numbers
+        .iter()
+        .position(|(old, new)| *old == Some(4) && new.is_none())
+        .expect("the - row shows HEAD's line 5");
+    assert_eq!(
+        numbers[removed + 1],
+        (None, Some(4)),
+        "its + partner shows the file's line 5: {numbers:?}"
+    );
+    assert!(
+        numbers
+            .iter()
+            .any(|(old, new)| *old == Some(6) && *new == Some(6)),
+        "context rows show both: {numbers:?}"
+    );
+}
+/// A staged hunk still peeks — its diff is worth seeing — but the peek has
+/// no stage button: its cell stays dead and clicks there do nothing.
+#[test]
+fn a_staged_hunk_peek_shows_the_diff_but_no_stage_button() {
+    let (mut app, t) = app_with_change_bars();
+    git_ok(t.path(), &["add", "v.txt"]); // the whole file staged
+    app.sync_git_gutters();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    let peek = app.hunk_peek.as_ref().expect("staged marks still peek");
+    assert!(peek.staged, "the mark came from the staged pass");
+    draw(&mut app, 100, 30);
+    let peek = app.hunk_peek.as_ref().unwrap();
+    assert_eq!(peek.btn_stage, ratatui::layout::Rect::default());
+    assert_eq!(peek.btn_revert.width, 1, "revert of a staged hunk stays");
+}
+
+/// #989: an App on the issue's repro, a merge stopped on a conflict.
+fn app_in_a_conflicted_merge() -> (App, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let readme = |run: &str| {
+        std::fs::write(p.join("README.md"), format!("# Orders\n\nRun `{run}`.\n")).unwrap()
+    };
+    git_init_with_identity(p);
+    readme("python pricing.py");
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-qm", "init"]);
+    git_ok(p, &["checkout", "-qb", "hotfix"]);
+    readme("python -m pricing");
+    git_ok(p, &["commit", "-qam", "fix"]);
+    git_ok(p, &["checkout", "-q", "main"]);
+    readme("uv run pricing.py");
+    git_ok(p, &["commit", "-qam", "uv"]);
+    assert!(
+        !git_succeeds(p, &["merge", "-q", "hotfix"]),
+        "the merge stops on the conflict"
+    );
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.source_control.message = String::from("Merge hotfix");
+    (app, tmp)
+}
+
+fn committed_readme(root: &std::path::Path) -> String {
+    git_stdout_untrimmed(root, &["show", "HEAD:README.md"])
+}
+
+#[test]
+fn commit_refuses_while_merge_conflicts_are_unresolved() {
+    let (mut app, tmp) = app_in_a_conflicted_merge();
+    app.commit_source_control();
+    wait_for_git_net(&mut app);
+    assert!(
+        !committed_readme(tmp.path()).contains("<<<<<<<"),
+        "the conflict markers were committed"
+    );
+    let feedback = app
+        .source_control
+        .commit_feedback
+        .clone()
+        .unwrap_or_default();
+    assert!(feedback.contains("Resolve 1 merge conflict"), "{feedback}");
+    assert!(app.source_control.commit_feedback_is_error);
+    assert_eq!(
+        app.source_control.message, "Merge hotfix",
+        "the message is kept"
+    );
+}
+
+#[test]
+fn commit_all_refuses_while_merge_conflicts_are_unresolved() {
+    // Commit All stages everything first, and `git add -A` marks a conflict
+    // resolved with its markers in it.
+    let (mut app, tmp) = app_in_a_conflicted_merge();
+    app.commit_all_source_control();
+    assert!(!committed_readme(tmp.path()).contains("<<<<<<<"));
+    assert_eq!(
+        crate::git::unmerged_paths(tmp.path()),
+        vec![String::from("README.md")],
+        "nothing was staged"
+    );
+    assert!(
+        app.status.contains("Resolve 1 merge conflict"),
+        "{}",
+        app.status
+    );
+}
+
+/// Workspace `tl/` holding the repo `tl/sub/` (#1227): the workspace root
+/// is in no repo, so its worker has no `repo_root`.
+fn nested_repo_1227() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let sub = tmp.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    git_init_with_identity(&sub);
+    let f = sub.join("plain.txt");
+    std::fs::write(&f, "one\ntwo\n").unwrap();
+    for args in [vec!["add", "."], vec!["commit", "-m", "plain", "--quiet"]] {
+        let _ = git_succeeds(&sub, &args);
+    }
+    (tmp, f)
+}
+
+#[test]
+fn git_gutter_baseline_comes_from_a_repo_below_the_workspace_root() {
+    let (tmp, f) = nested_repo_1227();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.sync_git_gutters();
+    assert_eq!(
+        app.editor.git_head_lines,
+        Some(crate::packed_lines::PackedLines::from(&["one", "two"][..])),
+        "the committed text of sub/plain.txt is the gutter baseline"
+    );
+}
+
+#[test]
+fn git_gutter_baseline_stays_empty_for_a_file_outside_any_repo() {
+    let (tmp, _) = nested_repo_1227();
+    let loose = tmp.path().join("loose.txt");
+    std::fs::write(&loose, "x\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&loose).unwrap();
+    app.sync_git_gutters();
+    assert_eq!(app.editor.git_head_lines, None);
+}
+
+#[test]
+fn source_control_lists_the_repo_found_one_folder_down() {
+    let (tmp, _) = nested_repo_1227();
+    std::fs::create_dir(tmp.path().join("plain_dir")).unwrap();
+    std::fs::create_dir_all(tmp.path().join(".hidden/.git")).unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.sidebar_view = SidebarView::SourceControl;
+    let _ = draw_buffer(&mut app, 140, 50);
+    let sub = tmp.path().join("sub").canonicalize().unwrap();
+    assert_eq!(
+        app.source_control.nested_repos,
+        vec![(String::from("sub/"), sub.clone())],
+        "only sub/ holds a repo; hidden folders are skipped"
+    );
+    assert_eq!(
+        app.source_control.last_init_repo_button_area,
+        Rect::default()
+    );
+    let (btn, _) = app.source_control.nested_repo_button_areas[0].clone();
+    left_click(&mut app, btn.x + btn.width / 2, btn.y + 1);
+    assert_eq!(app.workspace_root(), sub.as_path());
+}
+
+#[test]
+fn source_control_still_offers_initialize_with_no_repo_below() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("plain_dir")).unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.sidebar_view = SidebarView::SourceControl;
+    let _ = draw_buffer(&mut app, 140, 50);
+    assert!(app.source_control.nested_repos.is_empty());
+    assert!(app.source_control.last_init_repo_button_area.width > 0);
+}
+
+/// `app/` with a submodule `lib` whose checked-out commit moved past the
+/// recorded one and whose working tree is dirty, plus a tracked `a.txt`.
+fn repo_with_moved_dirty_submodule() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("libsrc");
+    let app = tmp.path().join("app");
+    for dir in [&lib, &app] {
+        std::fs::create_dir_all(dir).unwrap();
+        git_init_with_identity(dir);
+    }
+    std::fs::write(lib.join("lib.txt"), "v1\n").unwrap();
+    git_ok(&lib, &["add", "."]);
+    git_ok(&lib, &["commit", "-qm", "l1"]);
+    std::fs::write(app.join("a.txt"), "one\n").unwrap();
+    git_ok(
+        &app,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../libsrc",
+            "lib",
+        ],
+    );
+    git_ok(&app, &["add", "."]);
+    git_ok(&app, &["commit", "-qm", "app1"]);
+    let inner = app.join("lib");
+    git_ok(&inner, &["config", "user.email", "a@b"]);
+    git_ok(&inner, &["config", "user.name", "a"]);
+    std::fs::write(inner.join("lib.txt"), "v2\n").unwrap();
+    git_ok(&inner, &["commit", "-qam", "l2"]);
+    std::fs::write(inner.join("lib.txt"), "v2\ndirty\n").unwrap();
+    (tmp, app)
+}
+
+/// Clicking a changed submodule shows what moved in it, the commit range
+/// and its own changes, instead of "git show HEAD failed: bad object"
+/// (#1235).
+#[test]
+fn clicking_a_changed_submodule_shows_its_diff() {
+    let (_tmp, root) = repo_with_moved_dirty_submodule();
+    let mut app = App::new(root.clone()).unwrap();
+    app.source_control.entries = vec![crate::git::ChangeEntry {
+        path: "lib".into(),
+        kind: crate::git::ChangeKind::Modified,
+        ..Default::default()
+    }];
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.open_source_control_entry(0);
+    assert!(!app.status.contains("failed"), "status: {}", app.status);
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(std::path::Path::new("lib (submodule)"))
+    );
+    let text = app.editor.lines.join("\n");
+    assert!(text.starts_with("Submodule lib "), "{text}");
+    assert!(text.contains("> l2"), "the commit it moved to: {text}");
+    assert!(
+        text.contains("+dirty"),
+        "and its uncommitted change: {text}"
+    );
+}
+
+/// Discard on a submodule changes nothing, so it must not report
+/// "Discarded": it refuses and says why, leaving the submodule as it was.
+#[test]
+fn discarding_a_submodule_refuses_instead_of_claiming_success() {
+    let (_tmp, root) = repo_with_moved_dirty_submodule();
+    let inner_head = git_stdout_untrimmed(&root.join("lib"), &["rev-parse", "HEAD"]);
+    let mut app = App::new(root.clone()).unwrap();
+    app.pending_discard = Some(PendingDiscard {
+        root: root.clone(),
+        rel_path: "lib".into(),
+        untracked: false,
+        staged: false,
+    });
+    app.confirm_pending_discard();
+    assert!(
+        !app.status.starts_with("Discarded"),
+        "status: {}",
+        app.status
+    );
+    assert!(app.status.contains("submodule"), "status: {}", app.status);
+    assert_eq!(
+        git_stdout_untrimmed(&root.join("lib"), &["rev-parse", "HEAD"]),
+        inner_head
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("lib/lib.txt")).unwrap(),
+        "v2\ndirty\n"
+    );
+}
+
+/// Negative: in the same repository a plain file still discards, and a
+/// staged submodule (`git add lib`, which records the new commit) is a
+/// submodule all the same.
+#[test]
+fn a_plain_file_beside_a_submodule_still_discards() {
+    let (_tmp, root) = repo_with_moved_dirty_submodule();
+    std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    app.pending_discard = Some(PendingDiscard {
+        root: root.clone(),
+        rel_path: "a.txt".into(),
+        untracked: false,
+        staged: false,
+    });
+    app.confirm_pending_discard();
+    assert_eq!(app.status, "Discarded a.txt");
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "one\n"
+    );
+
+    git_ok(&root, &["add", "lib"]);
+    let err = crate::git::discard_path(&root, "lib", false, true).unwrap_err();
+    assert!(err.contains("submodule"), "{err}");
+}
+
+#[test]
+fn the_selected_source_control_change_is_announced() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.focus = Pane::Tree;
+    app.sidebar_view = SidebarView::SourceControl;
+    let change = |path: &str, kind| ChangeEntry {
+        path: path.into(),
+        kind,
+        additions: 1,
+        deletions: 0,
+    };
+    app.source_control.entries = vec![
+        change("app.py", ChangeKind::Modified),
+        change("new.py", ChangeKind::StagedAdded),
+    ];
+    app.source_control.selected_change = None;
+    let snap = app.a11y_snapshot();
+    assert_eq!(snap.focus, "Source Control, 2 changes");
+    assert_eq!(snap.item, None, "nothing selected, nothing read");
+    app.source_control.selected_change = Some(1);
+    assert_eq!(
+        app.a11y_snapshot().item.as_deref(),
+        Some("new.py, added, staged")
+    );
+    app.source_control.selected_change = Some(0);
+    assert_eq!(
+        app.a11y_snapshot().item.as_deref(),
+        Some("app.py, modified")
+    );
+}
+
+/// The issue's fork setup (#1445): `up` with `main` and `feat`, cloned to
+/// `clone` (so `origin`, with its `origin/HEAD`), plus `upstream` pointing
+/// at `up` too, and `my/fork`, a remote whose name holds a `/`, carrying a
+/// `solo` branch no other remote has.
+fn clone_with_two_remotes() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir(&up).unwrap();
+    git_init(&up);
+    git_ok(&up, &["commit", "-q", "--allow-empty", "-m", "i"]);
+    git_ok(&up, &["branch", "feat"]);
+    let fork = tmp.path().join("fork");
+    git_ok(tmp.path(), &["clone", "-q", "up", "fork"]);
+    git_ok(&fork, &["branch", "solo"]);
+    git_ok(tmp.path(), &["clone", "-q", "up", "clone"]);
+    let clone = tmp.path().join("clone");
+    git_ok(&clone, &["remote", "add", "upstream", "../up"]);
+    git_ok(&clone, &["remote", "add", "my/fork", "../fork"]);
+    git_ok(&clone, &["fetch", "-q", "--all"]);
+    (tmp, clone)
+}
+
+/// Open the Checkout picker on `clone`, type `query` and press Enter.
+fn pick_branch(clone: &std::path::Path, query: &str) -> App {
+    let mut app = App::new(clone.to_path_buf()).unwrap();
+    app.open_branch_picker();
+    for c in query.chars() {
+        app.handle_branch_picker_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_branch_picker_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app
+}
+
+/// #1445: a clone's `origin/HEAD`, which git shortens to plain `origin`,
+/// is a pointer, not a branch: the picker lists no `origin` row.
+#[test]
+fn the_branch_picker_lists_no_remote_head_in_a_clone() {
+    let (_tmp, clone) = clone_with_two_remotes();
+    let mut app = App::new(clone.clone()).unwrap();
+    app.open_branch_picker();
+    let shown: Vec<String> = app
+        .branch_picker
+        .as_ref()
+        .expect("the picker opens")
+        .branches
+        .iter()
+        .map(|b| b.display.clone())
+        .collect();
+    assert!(
+        !shown.iter().any(|d| d == "origin" || d.ends_with("/HEAD")),
+        "{shown:?}"
+    );
+    // Both remotes' copies of `feat` are listed: the pick decides which.
+    assert!(shown.contains(&"origin/feat".to_string()), "{shown:?}");
+    assert!(shown.contains(&"upstream/feat".to_string()), "{shown:?}");
+}
+
+/// #1445: picking a branch that two remotes carry checks it out tracking
+/// the remote picked, where `git switch feat` refused the ambiguous name.
+#[test]
+fn picking_a_branch_on_two_remotes_tracks_the_remote_picked() {
+    let (_tmp, clone) = clone_with_two_remotes();
+    let app = pick_branch(&clone, "upstream/feat");
+    assert!(
+        app.branch_picker.is_none(),
+        "the switch worked: {}",
+        app.status
+    );
+    assert_eq!(git_ok(&clone, &["branch", "--show-current"]), "feat");
+    assert_eq!(
+        git_ok(&clone, &["rev-parse", "--abbrev-ref", "feat@{upstream}"]),
+        "upstream/feat"
+    );
+}
+
+/// #1445: a remote whose name holds a `/` is split by the remote list, not
+/// at the first `/`, so its branch checks out as itself.
+#[test]
+fn a_remote_named_with_a_slash_checks_out_its_branch() {
+    let (_tmp, clone) = clone_with_two_remotes();
+    let app = pick_branch(&clone, "my/fork/solo");
+    assert!(
+        app.branch_picker.is_none(),
+        "the switch worked: {}",
+        app.status
+    );
+    assert_eq!(git_ok(&clone, &["branch", "--show-current"]), "solo");
+    assert_eq!(
+        git_ok(&clone, &["rev-parse", "--abbrev-ref", "solo@{upstream}"]),
+        "my/fork/solo"
+    );
+}
+
+/// #1445 negative: a local branch still hides the remote ones of the same
+/// name, and picking a local branch is a plain switch.
+#[test]
+fn a_local_branch_hides_its_remotes_and_switches_plainly() {
+    let (_tmp, clone) = clone_with_two_remotes();
+    git_ok(&clone, &["switch", "-q", "-c", "side"]);
+    let mut app = App::new(clone.clone()).unwrap();
+    app.open_branch_picker();
+    let shown: Vec<String> = app
+        .branch_picker
+        .as_ref()
+        .unwrap()
+        .branches
+        .iter()
+        .map(|b| b.display.clone())
+        .collect();
+    assert!(!shown.iter().any(|d| d.ends_with("/main")), "{shown:?}");
+    drop(app);
+    let app = pick_branch(&clone, "main");
+    assert!(app.branch_picker.is_none(), "{}", app.status);
+    assert_eq!(git_ok(&clone, &["branch", "--show-current"]), "main");
+}
+
 /// A modified file whose tab has unsaved edits, opened from Source Control
 /// (#1572): `seed.txt` is `a = 2` on disk against `a = 1` at HEAD, and its
 /// open tab reads `# a = 2`.

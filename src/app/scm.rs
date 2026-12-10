@@ -533,24 +533,8 @@ impl App {
     /// ponytail: synchronous fetch on the tick. Move to the git worker thread
     /// if opening a file in a huge repo ever visibly hitches.
     pub(super) fn sync_git_gutters(&mut self) {
-        // Nothing to fetch on most passes: every tab's baseline is already
-        // for its file. Looked at before anything is built, so an idle pass
-        // allocates nothing here (#2062).
-        let stale = self
-            .editor_layout
-            .all_groups(&self.editor)
-            .flat_map(|g| g.editors.iter())
-            .any(|ed| ed.path.is_some() && ed.git_baseline_for.as_deref() != ed.path.as_deref());
-        if !stale {
-            return;
-        }
-        // `HEAD:<rel>` pathspecs resolve against the toplevel (#139), and
-        // each file resolves against the repo of ITS owning workspace
-        // root (#149). Precompute (workspace root → repo toplevel) so the
-        // editor loop below borrows nothing else off self.
-        // A root in no repo (or with no status reply yet) maps to `None`,
-        // and the file's own repo is asked instead: a workspace opened
-        // above its repo still gets gutters (#1227).
+        // Precompute repo bases for all workspace roots (borrows self once
+        // before any mutable borrow of editor_layout).
         let repo_bases: Vec<(PathBuf, Option<PathBuf>)> = self
             .roots
             .iter()
@@ -570,37 +554,44 @@ impl App {
                 .and_then(|(_, repo)| repo.clone())
                 .or_else(|| path.parent().and_then(crate::git::repo_toplevel))
         };
-        // Keyed by encoding too: the same file open in two tabs under two
-        // encodings needs HEAD decoded each tab's way (#1242).
-        let mut fetched: std::collections::HashMap<
-            (PathBuf, &str),
-            Option<crate::packed_lines::PackedLines>,
-        > = std::collections::HashMap::new();
+
+        // Fetch HEAD baselines only when the file opened has changed or HEAD
+        // moved; index content is fetched every tick since stage/unstage can
+        // change it without the file path changing.
+        let stale = self
+            .editor_layout
+            .all_groups(&self.editor)
+            .flat_map(|g| g.editors.iter())
+            .any(|ed| ed.path.is_some() && ed.git_baseline_for.as_deref() != ed.path.as_deref());
+
         let groups = self.editor_layout.all_groups_mut(&mut self.editor);
         for ed in groups.flat_map(|g| g.editors.iter_mut()) {
-            if ed.path.is_none() || ed.git_baseline_for.as_deref() == ed.path.as_deref() {
-                continue;
-            }
-            let Some(path) = ed.path.clone() else {
-                continue;
-            };
-            // Untracked files / non-repo dirs yield Err here, so the gutter
-            // simply shows nothing; the baseline-for marker still updates so we
-            // don't re-shell every tick.
+            let Some(path) = ed.path.clone() else { continue };
             let enc = ed.encoding;
-            let head = fetched
-                .entry((path.clone(), enc.name()))
-                .or_insert_with(|| {
-                    let root = repo_for(&path)?;
-                    path.strip_prefix(&root)
-                        .ok()
-                        .and_then(|rel| rel.to_str())
-                        .and_then(|rel| crate::git::read_bytes_at_head(&root, rel).ok())
-                        .and_then(|bytes| crate::widgets::editor::decode_blob(&bytes, enc))
-                        .map(|text| text.lines().collect())
-                })
-                .clone();
-            ed.set_git_head_lines(path, head);
+            let Some(root) = repo_for(&path) else { continue };
+
+            if stale {
+                // Fetch HEAD baseline when file/HEAD changed.
+                let rel = match path.strip_prefix(&root).ok().and_then(|r| r.to_str()) {
+                    Some(r) => r,
+                    None => continue,
+                };
+                let head = crate::git::read_bytes_at_head(&root, rel)
+                    .ok()
+                    .and_then(|bytes| crate::widgets::editor::decode_blob(&bytes, enc))
+                    .map(|text| text.lines().collect());
+                ed.set_git_head_lines(path.clone(), head);
+            }
+
+            // Always fetch the index (staged) version for staged/unstaged gutter.
+            if let Some(rel) = path.strip_prefix(&root).ok().and_then(|r| r.to_str()) {
+                let index = crate::git::read_bytes_at_index(&root, rel)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| crate::widgets::editor::decode_blob(&bytes, enc))
+                    .map(|text| text.lines().collect());
+                ed.set_git_index_lines(path, index);
+            }
         }
     }
 
@@ -3880,7 +3871,7 @@ impl App {
                 DiffRow::Removed { .. } => false,
             })
             .map(|i| {
-                if mark == crate::widgets::editor::GitMark::Deleted {
+                if matches!(mark, crate::widgets::editor::GitMark::Deleted { .. }) {
                     i.saturating_sub(1)
                 } else {
                     i

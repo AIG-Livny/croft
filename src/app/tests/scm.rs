@@ -6746,7 +6746,7 @@ fn scrubbing_shows_the_file_at_each_commit_and_its_changes() {
     assert_eq!(view.lines, vec!["v1", "v2", "v3"]);
     assert_eq!(
         view.git_mark_at(2),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
     assert_eq!(view.git_mark_at(1), None, "unchanged in that commit");
     assert!(app.handle_scrubber_key(KeyCode::Left), "one older");
@@ -6755,7 +6755,7 @@ fn scrubbing_shows_the_file_at_each_commit_and_its_changes() {
     assert_eq!(view.lines, vec!["v1", "v2"]);
     assert_eq!(
         view.git_mark_at(1),
-        Some(crate::widgets::editor::GitMark::Added)
+        Some(crate::widgets::editor::GitMark::Added { staged: false })
     );
     assert!(app.handle_scrubber_key(KeyCode::Left), "the root commit");
     settle_scrub_view(&mut app);
@@ -6763,7 +6763,7 @@ fn scrubbing_shows_the_file_at_each_commit_and_its_changes() {
     assert_eq!(view.lines, vec!["v1"]);
     assert_eq!(
         view.git_mark_at(0),
-        Some(crate::widgets::editor::GitMark::Added),
+        Some(crate::widgets::editor::GitMark::Added { staged: false }),
         "a root commit adds every line"
     );
     // Painted in place of the live buffer.
@@ -6843,7 +6843,7 @@ fn scrubbing_follows_a_renamed_file_back_past_the_rename() {
     assert_eq!(view.lines, lines_of(texts[1]), "v2 shows old.py's text");
     assert_eq!(
         view.git_mark_at(4),
-        Some(crate::widgets::editor::GitMark::Added),
+        Some(crate::widgets::editor::GitMark::Added { staged: false }),
         "v2's own change is marked against v1 in old.py"
     );
     assert_eq!(view.git_mark_at(0), None);

@@ -409,6 +409,9 @@ pub struct Editor {
     /// the app (read off the workspace git root once per file / HEAD change).
     /// `None` when the file is untracked, outside a repo, or not yet fetched.
     pub git_head_lines: Option<PackedLines>,
+    /// Index (staged) baseline for the git gutter: the index version's lines.
+    /// `None` when the file is untracked, outside a repo, or not in the index.
+    pub git_index_lines: Option<PackedLines>,
     /// The path `git_head_lines` was fetched for. The app refetches when this
     /// stops matching `path` (the tab switched files) so the gutter can never
     /// show another file's diff.
@@ -1190,6 +1193,7 @@ impl Editor {
             collab_synced_seq: 0,
             collab_doc_gen: 0,
             git_head_lines: None,
+            git_index_lines: None,
             git_baseline_for: None,
             git_marks: std::collections::HashMap::new(),
             git_marks_seq: u64::MAX,

@@ -9091,6 +9091,259 @@ fn hunk_actions_refuse_a_utf16_file_and_leave_the_index_alone() {
     );
 }
 
+/// A click on the git change bar opens the hunk peek over it: the file's
+/// change set, the mark's line, and — unstaged — the stage button armed. A
+/// second click on the same bar retires it.
+#[test]
+fn clicking_a_change_bar_opens_the_hunk_peek() {
+    let (mut app, _t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let y = app.editor.last_inner.y + 4; // line 5: value_5 -> value_FIVE
+    click_and_release(&mut app, bar_x, y);
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("the bar click opened the peek");
+    assert_eq!(peek.line, 4);
+    assert_eq!(peek.path, app.editor.path.clone().unwrap());
+    let body: Vec<String> = peek.lines.iter().map(|l| l.text.clone()).collect();
+    assert!(body.contains(&"value_5".to_string()), "{body:?}");
+    assert!(body.contains(&"value_FIVE".to_string()), "{body:?}");
+    assert!(
+        body.contains(&"value_7".to_string()),
+        "context below, {body:?}"
+    );
+    assert!(
+        body.contains(&"value_9".to_string()),
+        "the wheel reaches the file's other changes, so they are in it: {body:?}"
+    );
+    assert!(
+        !body.contains(&"value_1".to_string()),
+        "rows before the first hunk stay out: {body:?}"
+    );
+    assert!(!peek.staged, "an unstaged hunk shows the + button");
+    assert!(peek.label.contains("line 5"), "{}", peek.label);
+    // A second click on the same bar retires it.
+    click_and_release(&mut app, bar_x, y);
+    assert!(
+        app.hunk_peek.is_none(),
+        "the same bar toggles the peek shut"
+    );
+}
+
+/// The peek's `+` stages exactly that hunk through the keyboard command's
+/// own machinery, then retires the peek — VS Code's staging behaviour.
+#[test]
+fn the_hunk_peek_stage_button_stages_that_hunk_and_retires_the_peek() {
+    let (mut app, t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some(), "{}", app.status);
+    draw(&mut app, 100, 30); // paint the peek, so its buttons have cells
+    let stage = app.hunk_peek.as_ref().unwrap().btn_stage;
+    assert_eq!(stage.width, 1, "the + button was painted");
+    super::press(
+        &mut app,
+        crossterm::event::MouseButton::Left,
+        (stage.x, stage.y),
+    );
+    assert!(app.hunk_peek.is_none(), "staging retires the peek");
+    let staged = git_stdout(t.path(), &["diff", "--cached"]);
+    assert!(staged.contains("+value_FIVE"), "{staged}\n{}", app.status);
+    assert!(
+        !staged.contains("-value_9"),
+        "only the peeked hunk is staged: {staged}"
+    );
+}
+
+/// The peek's `↩` reverts on the spot: no confirm in the way, since the
+/// pointer is already on the button. The other change is left alone.
+#[test]
+fn the_hunk_peek_revert_button_restores_the_hunk_without_asking() {
+    let (mut app, t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some(), "{}", app.status);
+    draw(&mut app, 100, 30);
+    let revert = app.hunk_peek.as_ref().unwrap().btn_revert;
+    assert_eq!(revert.width, 1, "the revert button was painted");
+    super::press(
+        &mut app,
+        crossterm::event::MouseButton::Left,
+        (revert.x, revert.y),
+    );
+    assert!(app.hunk_peek.is_none(), "the peek retires on the way out");
+    assert!(
+        app.pending_revert_hunk.is_none(),
+        "no confirm waits behind it: {}",
+        app.status
+    );
+    assert!(
+        app.status.contains("Reverted hunk in v.txt"),
+        "{}",
+        app.status
+    );
+    let disk = std::fs::read_to_string(t.path().join("v.txt")).unwrap();
+    assert!(
+        disk.contains("value_5\n") && !disk.contains("value_FIVE"),
+        "{disk}"
+    );
+    assert!(!disk.contains("value_9\n"), "the other hunk stays");
+}
+
+/// The peek is a glance: `✕`, a click anywhere outside (swallowed, so the
+/// caret never jumps under the closing click), and any key all retire it.
+#[test]
+fn the_hunk_peek_retires_on_close_click_outside_or_any_key() {
+    let (mut app, _t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    draw(&mut app, 100, 30);
+    let close = app.hunk_peek.as_ref().unwrap().btn_close;
+    super::press(
+        &mut app,
+        crossterm::event::MouseButton::Left,
+        (close.x, close.y),
+    );
+    assert!(app.hunk_peek.is_none(), "the ✕ closes it");
+
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some());
+    let before = (app.editor.cursor_row, app.editor.cursor_col);
+    click_and_release(&mut app, bar_x, bar_y + 8);
+    assert!(app.hunk_peek.is_none(), "a click outside retires it");
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        before,
+        "the closing click is swallowed, not clicked through"
+    );
+
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some());
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::empty()))
+        .unwrap();
+    assert!(app.hunk_peek.is_none(), "Esc retires it");
+}
+
+/// A long run of unchanged rows between two hunks folds into one marker
+/// saying what it stands for, and clicking a bar far down the file opens the
+/// body on that change rather than at the top of the change set.
+#[test]
+fn a_long_unchanged_run_folds_and_the_lower_bar_opens_scrolled_to_it() {
+    let (mut app, _t) = app_with_distant_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+
+    // Line 15 is the middle change, the lowest bar this window can show.
+    let lower = app.editor.last_inner.y + 14;
+    click_and_release(&mut app, bar_x, lower);
+    // The body can only centre itself once it knows its own height, which
+    // is the first paint.
+    draw(&mut app, 100, 30);
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("the lower bar opened the peek too");
+    let body: Vec<String> = peek.lines.iter().map(|l| l.text.clone()).collect();
+    assert!(
+        body.iter().any(|l| l.contains("unchanged")),
+        "eleven quiet rows fold to one marker: {body:?}"
+    );
+    assert!(body.contains(&"value_FIFTEEN".to_string()), "{body:?}");
+    assert!(
+        body.contains(&"value_TWENTY_EIGHT".to_string()),
+        "the wheel reaches the change a screen below too: {body:?}"
+    );
+    assert_eq!(
+        peek.lines[peek.focus].text, "value_15",
+        "the peek is aimed at the row that was clicked, so its buttons are too"
+    );
+    assert!(
+        peek.scroll > 0,
+        "the body opened at the clicked change, not at the file's first hunk"
+    );
+    assert!(
+        peek.lines[usize::from(peek.scroll)..]
+            .iter()
+            .any(|l| l.text.contains("value_FIFTEEN")),
+        "the clicked change is on screen, not off the bottom"
+    );
+}
+/// The panel is as wide as the editor pane it was opened over, so its rows
+/// line up with the file's columns, and its own gutter numbers each row on
+/// both sides: HEAD's over the file's.
+#[test]
+fn the_hunk_peek_spans_the_editor_pane_and_numbers_both_sides() {
+    let (mut app, _t) = app_with_change_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    draw(&mut app, 100, 30);
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("the bar click opened the peek");
+    assert_eq!(
+        (peek.last_area.x, peek.last_area.width),
+        (app.editor.last_inner.x, app.editor.last_inner.width),
+        "the panel takes the pane's width"
+    );
+    let numbers: Vec<(Option<usize>, Option<usize>)> =
+        peek.lines.iter().map(|l| (l.old, l.new)).collect();
+    let removed = numbers
+        .iter()
+        .position(|(old, new)| *old == Some(4) && new.is_none())
+        .expect("the - row shows HEAD's line 5");
+    assert_eq!(
+        numbers[removed + 1],
+        (None, Some(4)),
+        "its + partner shows the file's line 5: {numbers:?}"
+    );
+    assert!(
+        numbers
+            .iter()
+            .any(|(old, new)| *old == Some(6) && *new == Some(6)),
+        "context rows show both: {numbers:?}"
+    );
+}
+/// A staged hunk still peeks — its diff is worth seeing — but the peek has
+/// no stage button: its cell stays dead and clicks there do nothing.
+#[test]
+fn a_staged_hunk_peek_shows_the_diff_but_no_stage_button() {
+    let (mut app, t) = app_with_change_bars();
+    git_ok(t.path(), &["add", "v.txt"]); // the whole file staged
+    // The status poll notices the index moved, drops the gutter's index
+    // markers, and the next sweep re-reads it: the bars turn dim. Same
+    // path as the re-staged-bytes test — bypass the debounce so it lands.
+    app.active_git_bypass_debounce();
+    app.refresh_git_status_debounced();
+    assert!(wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "v.txt" && e.kind.section() == crate::git::ChangeSection::Staged)
+    }));
+    app.sync_git_gutters();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    let peek = app.hunk_peek.as_ref().expect("staged marks still peek");
+    assert!(peek.staged, "the mark came from the staged pass");
+    draw(&mut app, 100, 30);
+    let peek = app.hunk_peek.as_ref().unwrap();
+    assert_eq!(peek.btn_stage, ratatui::layout::Rect::default());
+    assert_eq!(peek.btn_revert.width, 1, "revert of a staged hunk stays");
+}
+
 /// #989: an App on the issue's repro, a merge stopped on a conflict.
 fn app_in_a_conflicted_merge() -> (App, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();

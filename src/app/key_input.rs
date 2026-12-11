@@ -882,6 +882,9 @@ impl App {
         self.hover.popup = None;
         self.hover.diagnostic = None;
         self.hover.request_id = None;
+        // The hunk peek is a glance too: any key retires it, and the key
+        // then means what it meant without the peek.
+        self.hunk_peek = None;
         // `Cmd+K` leader: if armed, this keystroke is the second half of a
         // `Cmd+K`-prefixed chord, as in VS Code. A key that only goes down,
         // a modifier on its way to `Shift+X` (the kitty protocol reports

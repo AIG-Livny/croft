@@ -2683,6 +2683,10 @@ pub struct App {
     /// frame; `peek_target` is where Enter jumps.
     peek_popup: Option<crate::widgets::hover_popup::HoverPopup>,
     peek_target: Option<(PathBuf, u32, u32)>,
+    /// The git change-bar's hunk peek: one hunk's diff with stage / revert /
+    /// close buttons, a glance rather than a mode — any key, a click
+    /// outside, or its `✕` retires it.
+    hunk_peek: Option<crate::widgets::hunk_peek::HunkPeek>,
     /// Peek References (#616): every reference and the one the popup shows.
     /// Up / Down step through them; any close of the popup clears this.
     peek_refs: Option<(Vec<PeekLocation>, usize)>,
@@ -4474,6 +4478,7 @@ impl App {
             peek_definition_request_id: None,
             peek_popup: None,
             peek_target: None,
+            hunk_peek: None,
             peek_refs: None,
             references_want_peek: false,
             outline_synced: None,

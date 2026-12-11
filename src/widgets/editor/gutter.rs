@@ -24,6 +24,18 @@ pub enum GitMark {
     },
 }
 
+impl GitMark {
+    /// Whether the mark came from the staged (HEAD -> index) pass rather
+    /// than the unstaged (index -> working tree) one.
+    pub fn is_staged(self) -> bool {
+        match self {
+            GitMark::Added { staged }
+            | GitMark::Modified { staged }
+            | GitMark::Deleted { staged } => staged,
+        }
+    }
+}
+
 /// What the inline blame says of the cursor's line (#1556).
 #[derive(Clone, Copy, Debug)]
 pub enum LineBlame<'a> {
@@ -1139,6 +1151,26 @@ impl Editor {
     pub fn current_git_mark_at(&mut self, line: usize) -> Option<GitMark> {
         self.refresh_git_marks();
         self.git_mark_at(line)
+    }
+
+    /// The buffer line under `(col, row)`, but only when the press lands on
+    /// the git change bar's own column — the cell right of the gutter spacer
+    /// where `paint_row_gutter` draws the mark. Bar clicks open the hunk
+    /// peek; every other gutter column keeps its existing behaviour.
+    pub fn git_bar_line_at(&self, col: u16, row: u16) -> Option<usize> {
+        if self.last_gutter_width == 0 || col != self.last_inner.x + self.last_gutter_width {
+            return None;
+        }
+        self.gutter_line_at(col, row)
+    }
+
+    /// The viewport screen row painting buffer `line`, fold- and wrap-aware
+    /// through the same map `gutter_line_at` reads backwards; `None` when
+    /// the line is scrolled out of view or folded away.
+    pub fn line_view_row(&self, line: usize) -> Option<u16> {
+        (0..usize::from(self.last_inner.height))
+            .find(|&vis| self.text_row(vis).is_some_and(|(l, _, _)| l == line))
+            .map(|vis| self.last_inner.y + vis as u16)
     }
 
     /// The number the gutter shows for `line` (#1576), `None` for none: its

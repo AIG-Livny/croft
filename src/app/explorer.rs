@@ -980,14 +980,27 @@ impl App {
             hash.clone()
         };
         self.status = format!("Loading {rel} at {shown}\u{2026}");
+        let abs = path;
         self.spawn_git_view(move || {
             let result = crate::git::show_commit_file_diff(&timeline_root, &hash, &rel);
             Box::new(move |app: &mut App| match result {
                 Ok(raw) => {
                     let label = std::path::PathBuf::from(format!("{rel} @ {shown}"));
-                    if let Err(e) = app.editor.open_git_diff_side_by_side(&label, &raw) {
+                    // The patch quotes the file's own bytes, so it reads only
+                    // in the file's encoding: decoded as UTF-8, every accented
+                    // or Cyrillic line of a legacy-encoded file arrived as
+                    // replacement characters. A patch no encoding here can
+                    // read — a UTF-16 file's, whose structural lines are
+                    // ASCII and whose text is not — keeps the lossy reading.
+                    let enc = app.diff_text_encoding(&abs);
+                    let text = crate::widgets::editor::decode_blob(&raw, enc)
+                        .unwrap_or_else(|| String::from_utf8_lossy(&raw).into_owned());
+                    if let Err(e) = app.editor.open_git_diff_side_by_side(&label, &text) {
                         app.status = format!("Could not open diff: {e}");
                         return;
+                    }
+                    if let Some(diff) = app.editor.diff.as_mut() {
+                        diff.text_encoding = enc;
                     }
                     app.focus_pane(Pane::Editor);
                     app.status = format!("Showing {rel} at {shown}");

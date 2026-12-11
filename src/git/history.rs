@@ -100,17 +100,27 @@ pub fn parse_file_history(out: &str, now: i64) -> Vec<FileHistoryEntry> {
         .collect()
 }
 
-/// Raw `git show <hash> -- <rel_path>` text: the file's diff in that commit,
+/// Raw `git show <hash> -- <rel_path>` bytes: the file's diff in that commit,
 /// for opening a TIMELINE entry in the side-by-side diff viewer. Run in the
-/// repository that holds the file, wherever the workspace `root` sits.
-pub fn show_commit_file_diff(root: &Path, hash: &str, rel_path: &str) -> Result<String, String> {
+/// repository that holds the file, wherever the workspace `root` sits. Bytes
+/// rather than text because the patch quotes the file's own bytes: a reader
+/// that decoded them as UTF-8 turned every accented or Cyrillic line of a
+/// legacy-encoded file into replacement characters, so the caller — which
+/// knows the encoding the file's tab uses — decodes them (#1242).
+pub fn show_commit_file_diff(root: &Path, hash: &str, rel_path: &str) -> Result<Vec<u8>, String> {
     let (top, path) = repo_top_and_path(root, rel_path);
     let (root, rel_path) = (top.as_path(), path.as_str());
     if path_filter(root, rel_path).is_some() {
-        return filtered_commit_file_diff(root, hash, rel_path);
+        return filtered_commit_file_diff(root, hash, rel_path).map(String::into_bytes);
     }
-    let has_diff = |raw: &str| raw.lines().any(|l| l.starts_with("diff --git"));
-    let raw = diff_text(root, &["show", hash, "--", rel_path])?;
+    // Whether git printed a diff at all is asked of the structural lines,
+    // which are ASCII in any encoding the patch can be read in.
+    let has_diff = |raw: &[u8]| {
+        String::from_utf8_lossy(raw)
+            .lines()
+            .any(|l| l.starts_with("diff --git"))
+    };
+    let raw = diff_bytes(root, &["show", hash, "--", rel_path])?;
     if has_diff(&raw) {
         return Ok(raw);
     }
@@ -118,7 +128,7 @@ pub fn show_commit_file_diff(root: &Path, hash: &str, rel_path: &str) -> Result<
     // rename touched the file under its OLD name, and showing it under the
     // current one was an empty diff. The follow walk says what it was called.
     match path_at_commit(root, hash, rel_path) {
-        Some(old) if old != rel_path => diff_text(root, &["show", hash, "--", &old]),
+        Some(old) if old != rel_path => diff_bytes(root, &["show", hash, "--", &old]),
         _ => Ok(raw),
     }
 }
@@ -126,7 +136,7 @@ pub fn show_commit_file_diff(root: &Path, hash: &str, rel_path: &str) -> Result<
 /// The commits that touched `rel_path`, newest first, each with the name
 /// the file had there: `git log --follow`, so the walk carries on past a
 /// rename under the old name (#1304). Paths are relative to `root`, as
-/// [`read_file_at_rev`] takes them. Empty when git fails.
+/// [`read_bytes_at_rev`] takes them. Empty when git fails.
 pub fn follow_names(root: &Path, rel_path: &str, limit: usize) -> Vec<(String, String)> {
     let Ok(out) = run_git(
         root,
@@ -167,14 +177,21 @@ pub(super) fn filtered_commit_file_diff(
     hash: &str,
     rel_path: &str,
 ) -> Result<String, String> {
-    let name = match read_file_at_rev(root, hash, rel_path) {
+    // The patch is written out as text, so rebuilding one needs both sides
+    // as UTF-8: a filtered file in another encoding gets no timeline diff
+    // here, exactly as it got none before this function read bytes.
+    let rev_text = |rev: &str, name: &str| -> Result<String, String> {
+        let bytes = read_bytes_at_rev(root, rev, name)?;
+        String::from_utf8(bytes).map_err(|_| format!("{name} at {rev} is not UTF-8"))
+    };
+    let name = match read_bytes_at_rev(root, hash, rel_path) {
         Ok(_) => rel_path.to_string(),
         Err(_) => path_at_commit(root, hash, rel_path).unwrap_or_else(|| rel_path.to_string()),
     };
-    let new = read_file_at_rev(root, hash, &name)?;
+    let new = rev_text(hash, &name)?;
     // Absent before this commit (the file was added here, or this is the
     // root commit): every line is new.
-    let old = read_file_at_rev(root, &format!("{hash}^"), &name).unwrap_or_default();
+    let old = rev_text(&format!("{hash}^"), &name).unwrap_or_default();
     let body = similar::TextDiff::from_lines(&old, &new)
         .unified_diff()
         .header(&format!("a/{name}"), &format!("b/{name}"))
@@ -215,13 +232,17 @@ pub(super) fn path_at_commit(root: &Path, hash: &str, rel_path: &str) -> Option<
     })
 }
 
-/// The whole commit as text — header, message, diffstat, and full patch —
+/// The whole commit as bytes — header, message, diffstat, and full patch —
 /// for the Source Control graph's click-to-open view (the tig / lazygit
 /// idiom for inspecting a commit in a terminal). Uses `-m --first-parent`
 /// so merge commits show the full patch they brought into the first parent,
 /// matching the diffstat instead of an empty combined diff (#1057).
-pub fn show_commit(root: &Path, hash: &str) -> Result<String, String> {
-    diff_text(
+///
+/// Bytes, like a single file's diff: the patch quotes the touched files' own
+/// bytes, and a commit carries as many encodings as it touches files, which
+/// is more than any one text reading can hold (#1242). The caller decodes it.
+pub fn show_commit(root: &Path, hash: &str) -> Result<Vec<u8>, String> {
+    diff_bytes(
         root,
         &["show", "--stat", "--patch", "-m", "--first-parent", hash],
     )
@@ -361,7 +382,7 @@ impl CommitTree {
 ///
 /// `ls-tree` run with `-C root` and no `--full-tree` lists only the
 /// entries under `root` and prints them relative to it, the same base
-/// [`read_file_at_rev`]'s `./` gives, so a workspace opened in a
+/// [`read_bytes_at_rev`]'s `./` gives, so a workspace opened in a
 /// subdirectory of a repo joins onto its own root rather than the
 /// toplevel. `-t` emits each directory on the way down, so a folder that
 /// existed keeps its normal colour without deriving ancestors here.

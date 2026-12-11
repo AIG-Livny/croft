@@ -9318,6 +9318,29 @@ fn reopen_with_encoding_decodes_windows_1252() {
     assert_eq!(e.encoding, encoding_rs::WINDOWS_1252);
 }
 
+/// CP866, the DOS Cyrillic code page: reopening with it decodes the
+/// single-byte text, and saving it back writes the same bytes out.
+#[test]
+fn reopen_with_encoding_round_trips_cp866() {
+    use std::io::Write as _;
+    // "Привет" in CP866: А-П sit at 0x80..0x8F, а-п at 0xA0..0xAF, but
+    // р-я sit at 0xE0..0xEF — 0xB0..0xDF are the box-drawing chars. None
+    // of these bytes is valid UTF-8.
+    const CP866: &[u8] = b"\x8f\xe0\xa8\xa2\xa5\xe2\n";
+    let mut tmp = NamedTempFile::new().unwrap();
+    tmp.write_all(CP866).unwrap();
+    tmp.flush().unwrap();
+    let mut e = Editor::new();
+    e.open(tmp.path()).unwrap();
+    assert_ne!(e.lines[0], "Привет", "UTF-8 decode mangles the CP866 bytes");
+    e.reopen_with_encoding(encoding_rs::IBM866).unwrap();
+    assert_eq!(e.lines[0], "Привет", "CP866 decodes its own bytes");
+    assert_eq!(e.encoding, encoding_rs::IBM866);
+    assert!(!e.decode_lossy, "CP866 maps every byte to a character");
+    e.save_to_disk().unwrap();
+    assert_eq!(std::fs::read(tmp.path()).unwrap(), CP866);
+}
+
 /// The issue's bytes: windows-1252 for "Grüße aus Köln\nCafé crème\n".
 const LEGACY_1432: &[u8] = b"Gr\xfc\xdfe aus K\xf6ln\nCaf\xe9 cr\xe8me\n";
 

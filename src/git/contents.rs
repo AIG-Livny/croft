@@ -91,12 +91,18 @@ pub(super) fn show_blob(root: &Path, spec: &str, rel_path: &str) -> Command {
     git.arg(spec).into_command()
 }
 
-/// The contents of `rel_path` (relative to `root`) at revision `rev`, via
+/// The raw bytes of `rel_path` (relative to `root`) at revision `rev`, via
 /// `git show <rev>:./<rel_path>` (through the filter for a filtered file). The `./` makes the path relative to
 /// `root` rather than to the repository top, so a workspace opened in a
 /// subdirectory of a repo still reads the right file. `Err` when the file
-/// did not exist at that revision or is not UTF-8.
-pub fn read_file_at_rev(root: &Path, rev: &str, rel_path: &str) -> Result<String, String> {
+/// did not exist at that revision.
+///
+/// Bytes rather than text because the blob is in whatever encoding the file
+/// is, and only the caller knows which: the encoding of the file's tab, or
+/// the one opening the file would pick. A reader that required UTF-8 could
+/// only report a file in a legacy code page as unreadable, and to the
+/// scrubber an unreadable version is a version the commit never had (#1242).
+pub fn read_bytes_at_rev(root: &Path, rev: &str, rel_path: &str) -> Result<Vec<u8>, String> {
     let spec = format!("{rev}:./{rel_path}");
     let output = show_blob(root, &spec, rel_path)
         .output()
@@ -104,16 +110,17 @@ pub fn read_file_at_rev(root: &Path, rev: &str, rel_path: &str) -> Result<String
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    String::from_utf8(output.stdout).map_err(|_| format!("{rel_path} at {rev} is not UTF-8"))
+    Ok(output.stdout)
 }
 
 /// Read one index stage of an unmerged path via `git show :N:<rel_path>`
 /// — 1 = common ancestor (base), 2 = ours, 3 = theirs. The merge
 /// editor's input source (#253). Errors when the stage does not exist
 /// (e.g. no base for an added-by-both conflict, or the path is not
-/// actually unmerged) or the blob is not UTF-8; the caller decides
-/// whether that's fatal or means "empty side".
-pub fn read_file_at_stage(root: &Path, rel_path: &str, stage: u8) -> Result<String, String> {
+/// actually unmerged); the caller decides whether that's fatal or means
+/// "empty side", and decodes the bytes in the encoding the file's tab
+/// uses, since each stage holds the file's own bytes (#1242).
+pub fn read_bytes_at_stage(root: &Path, rel_path: &str, stage: u8) -> Result<Vec<u8>, String> {
     let path_str = root
         .to_str()
         .ok_or_else(|| "non-utf8 workspace path".to_string())?;
@@ -132,8 +139,7 @@ pub fn read_file_at_stage(root: &Path, rel_path: &str, stage: u8) -> Result<Stri
             stderr
         });
     }
-    String::from_utf8(output.stdout)
-        .map_err(|_| format!("{rel_path} at stage {stage} is not UTF-8"))
+    Ok(output.stdout)
 }
 
 /// The unmerged `rel_path`'s three index stages merged again by
@@ -141,12 +147,21 @@ pub fn read_file_at_stage(root: &Path, rel_path: &str, stage: u8) -> Result<Stri
 /// git's default style trims what the sides share (the inline Accept
 /// Both's source, see `merge::untrimmed_both`). Errors when a stage is
 /// missing (not unmerged, or an add/add with no base) or git fails.
-pub fn remerge_diff3(root: &Path, rel_path: &str) -> Result<String, String> {
+/// The unmerged `rel_path`'s three index stages merged again by
+/// `git merge-file --diff3`, whose conflicts keep each side whole where
+/// git's default style trims what the sides share (the inline Accept
+/// Both's source, see `merge::untrimmed_both`). Errors when a stage is
+/// missing (not unmerged, or an add/add with no base) or git fails.
+///
+/// Bytes in, bytes out: `merge-file` joins files without asking what
+/// encoding they are in, so this needs none of its own, and the caller
+/// decodes the result the way the file's tab decodes the file (#1242).
+pub fn remerge_diff3(root: &Path, rel_path: &str) -> Result<Vec<u8>, String> {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let sides = [
-        ("ours", read_file_at_stage(root, rel_path, 2)?),
-        ("base", read_file_at_stage(root, rel_path, 1)?),
-        ("theirs", read_file_at_stage(root, rel_path, 3)?),
+        ("ours", read_bytes_at_stage(root, rel_path, 2)?),
+        ("base", read_bytes_at_stage(root, rel_path, 1)?),
+        ("theirs", read_bytes_at_stage(root, rel_path, 3)?),
     ];
     // A directory of our own, made fresh: `create_dir_all` would take one
     // another local user made first at this guessable name, and the writes
@@ -164,8 +179,8 @@ pub fn remerge_diff3(root: &Path, rel_path: &str) -> Result<String, String> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&dir).map_err(|e| e.to_string())?;
     let merged = (|| {
-        for (name, text) in &sides {
-            std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+        for (name, bytes) in &sides {
+            std::fs::write(dir.join(name), bytes).map_err(|e| e.to_string())?;
         }
         let output = Git::new()
             .at(root)
@@ -177,8 +192,7 @@ pub fn remerge_diff3(root: &Path, rel_path: &str) -> Result<String, String> {
         // The exit code is the conflict count (at most 127); an error
         // exits negative, which reads as 255.
         match output.status.code() {
-            Some(0..=127) => String::from_utf8(output.stdout)
-                .map_err(|_| format!("{rel_path} merged is not UTF-8")),
+            Some(0..=127) => Ok(output.stdout),
             _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
         }
     })();

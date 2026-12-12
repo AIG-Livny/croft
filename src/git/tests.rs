@@ -6,6 +6,36 @@ use tempfile::TempDir;
 
 // --- Shared fixtures and helpers -----------------------------------------
 
+/// `show_commit_file_diff` as text: every fixture here is UTF-8, so the
+/// bytes the patch arrives in need no encoding chosen by hand.
+/// `read_bytes_at_rev` as text: every fixture here is UTF-8, so the bytes a
+/// blob arrives in need no encoding chosen by hand.
+fn rev_text(root: &Path, rev: &str, rel: &str) -> String {
+    String::from_utf8(read_bytes_at_rev(root, rev, rel).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at {rev}: the blob is not UTF-8"))
+}
+/// `read_bytes_at_stage` as text, for the same reason [`rev_text`] is.
+fn stage_text(root: &Path, rel: &str, stage: u8) -> String {
+    String::from_utf8(read_bytes_at_stage(root, rel, stage).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at stage {stage}: the blob is not UTF-8"))
+}
+/// `show_commit` as text: the fixtures here are UTF-8, so the patch's
+/// sections need no encoding chosen by hand.
+/// A patch's bytes as text: the fixtures here are UTF-8, so no encoding needs
+/// choosing by hand, where `App` decodes a real patch one file at a time.
+fn utf8(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|_| panic!("the patch is not UTF-8"))
+}
+
+fn commit_text(root: &Path, hash: &str) -> String {
+    String::from_utf8(show_commit(root, hash).unwrap())
+        .unwrap_or_else(|_| panic!("commit {hash}: the patch is not UTF-8"))
+}
+fn commit_diff_text(root: &Path, hash: &str, rel: &str) -> String {
+    String::from_utf8(show_commit_file_diff(root, hash, rel).unwrap())
+        .unwrap_or_else(|_| panic!("{rel} at {hash}: the patch is not UTF-8"))
+}
+
 /// Run `git -C p <args>`, returning stdout verbatim (exit status unchecked).
 fn sh_git(p: &Path, args: &[&str]) -> String {
     let out = test_git_command()
@@ -466,36 +496,6 @@ fn error_line_and_switch_block_classify_git_failures() {
             "Rebasing (1/1)\rerror: could not apply ffb4d23... main: raise free shipping\nhint: Resolve all conflicts manually, mark them as resolved with\nCould not apply ffb4d23... main: raise free shipping",
             "error: could not apply ffb4d23... main: raise free shipping",
         ),
-/// `show_commit_file_diff` as text: every fixture here is UTF-8, so the
-/// bytes the patch arrives in need no encoding chosen by hand.
-/// `read_bytes_at_rev` as text: every fixture here is UTF-8, so the bytes a
-/// blob arrives in need no encoding chosen by hand.
-fn rev_text(root: &Path, rev: &str, rel: &str) -> String {
-    String::from_utf8(read_bytes_at_rev(root, rev, rel).unwrap())
-        .unwrap_or_else(|_| panic!("{rel} at {rev}: the blob is not UTF-8"))
-}
-/// `read_bytes_at_stage` as text, for the same reason [`rev_text`] is.
-fn stage_text(root: &Path, rel: &str, stage: u8) -> String {
-    String::from_utf8(read_bytes_at_stage(root, rel, stage).unwrap())
-        .unwrap_or_else(|_| panic!("{rel} at stage {stage}: the blob is not UTF-8"))
-}
-/// `show_commit` as text: the fixtures here are UTF-8, so the patch's
-/// sections need no encoding chosen by hand.
-/// A patch's bytes as text: the fixtures here are UTF-8, so no encoding needs
-/// choosing by hand, where `App` decodes a real patch one file at a time.
-fn utf8(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|_| panic!("the patch is not UTF-8"))
-}
-
-fn commit_text(root: &Path, hash: &str) -> String {
-    String::from_utf8(commit_text(root, hash))
-        .unwrap_or_else(|_| panic!("commit {hash}: the patch is not UTF-8"))
-}
-fn commit_diff_text(root: &Path, hash: &str, rel: &str) -> String {
-    String::from_utf8(commit_diff_text(root, hash, rel))
-        .unwrap_or_else(|_| panic!("{rel} at {hash}: the patch is not UTF-8"))
-}
-
         (
             "pull non-ff fatal beats fetch ref",
             "From github.com:o/r\n * branch            main       -> FETCH_HEAD\nhint: Diverging branches can't be fast-forwarded.\nfatal: Not possible to fast-forward, aborting.",
@@ -1302,7 +1302,7 @@ fn filter_attribute_driver_resolution_handles_special_and_unset_names() {
         let head = read_file_at_head(tmp.path(), "data.txt").unwrap();
         assert_eq!(head.lines().next(), Some("row 1"), "{name}");
         let patch = head_vs_work_patch(tmp.path(), "data.txt");
-    let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap_err();
+        let err = apply_patch(tmp.path(), &patch, encoding_rs::UTF_8, true, false).unwrap_err();
         assert!(err.contains(&format!("the {name} filter")), "{err}");
     }
 
@@ -2285,15 +2285,17 @@ fn diff_staged_previous_commit_and_diff_config_isolation() {
     let staged = diff_staged(p).map(utf8).unwrap();
     assert!(staged.starts_with("diff --git") && !staged.contains('\x1b'));
     assert!(staged.contains("\n+TWO\n"), "{staged:?}");
-    assert!(!diff_against_branch(p, &head).map(utf8).unwrap().contains('\x1b'));
+    assert!(
+        !diff_against_branch(p, &head)
+            .map(utf8)
+            .unwrap()
+            .contains('\x1b')
+    );
 
     git_in(p, &["commit", "-qm", "two"]);
     let commit_out = commit_text(p, "HEAD");
     assert!(commit_out.starts_with("commit ") && !commit_out.contains('\x1b'));
-    assert!(
-        !commit_diff_text(p, "HEAD", "seed.txt")
-            .contains('\x1b')
-    );
+    assert!(!commit_diff_text(p, "HEAD", "seed.txt").contains('\x1b'));
     let prev = diff_previous_commit(p).map(utf8).unwrap();
     assert!(
         prev.contains("-two") && prev.contains("+TWO") && !prev.contains('\x1b'),
@@ -2400,7 +2402,9 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
     let p = tmp.path();
     init_repo_with_commit(p);
     std::fs::write(p.join("seed.txt"), "one\ntwo\nthree\n").unwrap();
-    let wt = diff_against_branch(p, "main").map(utf8).expect("diff vs current branch");
+    let wt = diff_against_branch(p, "main")
+        .map(utf8)
+        .expect("diff vs current branch");
     assert!(wt.contains("+three"), "{wt}");
 
     git_in(p, &["checkout", "-qb", "feature"]);
@@ -2409,7 +2413,7 @@ fn diff_against_branch_uses_merge_base_with_uncommitted_edits_and_fallbacks() {
     git_in(p, &["add", "new.txt"]);
     let plain = app_git_out(p, &["diff", "main"]);
     assert!(plain.contains("+three"), "{plain}");
-    assert_eq!(diff_against_branch(p, "main").map(utf8).map(utf8).unwrap(), plain);
+    assert_eq!(diff_against_branch(p, "main").map(utf8).unwrap(), plain);
 
     git_in(p, &["checkout", "-q", "--orphan", "other"]);
     git_in(p, &["rm", "-rfq", "."]);

@@ -566,9 +566,13 @@ impl App {
 
         let groups = self.editor_layout.all_groups_mut(&mut self.editor);
         for ed in groups.flat_map(|g| g.editors.iter_mut()) {
-            let Some(path) = ed.path.clone() else { continue };
+            let Some(path) = ed.path.clone() else {
+                continue;
+            };
             let enc = ed.encoding;
-            let Some(root) = repo_for(&path) else { continue };
+            let Some(root) = repo_for(&path) else {
+                continue;
+            };
 
             if stale {
                 // Fetch HEAD baseline when file/HEAD changed.

@@ -130,7 +130,10 @@ pub fn read_bytes_at_index(root: &Path, rel_path: &str) -> Result<Option<Vec<u8>
             return Ok(None);
         }
         return Err(if stderr.is_empty() {
-            format!("git show :0:{rel_path} failed with code {:?}", output.status.code())
+            format!(
+                "git show :0:{rel_path} failed with code {:?}",
+                output.status.code()
+            )
         } else {
             stderr
         });

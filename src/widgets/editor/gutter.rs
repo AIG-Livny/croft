@@ -10,12 +10,18 @@ use super::*;
 /// from working-tree-vs-index marks (vivid colours).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GitMark {
-    Added { staged: bool },
-    Modified { staged: bool },
+    Added {
+        staged: bool,
+    },
+    Modified {
+        staged: bool,
+    },
     /// One or more lines were removed just above this surviving line (or at
     /// end of file, on the last line). VS Code paints a triangle here; the
     /// gutter shows a red bar on the boundary line.
-    Deleted { staged: bool },
+    Deleted {
+        staged: bool,
+    },
 }
 
 impl GitMark {
@@ -862,14 +868,16 @@ impl Editor {
             for row in &rows {
                 match *row {
                     DiffRow::Added { right } => {
-                        self.git_marks.insert(right, GitMark::Added { staged: false });
+                        self.git_marks
+                            .insert(right, GitMark::Added { staged: false });
                         pending_delete = false;
                     }
                     DiffRow::Replaced { left, right } => {
                         if let Some(slot) = base_to_buffer.get_mut(left) {
                             *slot = Some(right);
                         }
-                        self.git_marks.insert(right, GitMark::Modified { staged: false });
+                        self.git_marks
+                            .insert(right, GitMark::Modified { staged: false });
                         pending_delete = false;
                     }
                     DiffRow::Removed { .. } => pending_delete = true,
@@ -878,7 +886,8 @@ impl Editor {
                             *slot = Some(right);
                         }
                         if pending_delete {
-                            self.git_marks.insert(right, GitMark::Deleted { staged: false });
+                            self.git_marks
+                                .insert(right, GitMark::Deleted { staged: false });
                             pending_delete = false;
                         }
                     }

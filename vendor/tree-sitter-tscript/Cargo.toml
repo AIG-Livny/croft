@@ -1,0 +1,24 @@
+[package]
+name = "tree-sitter-tscript"
+version = "0.1.0"
+edition = "2021"
+description = "tscript grammar: the language the Astra test suites are written in"
+license = "MIT"
+build = "bindings/rust/build.rs"
+include = [
+  "bindings/rust/*",
+  "grammar.js",
+  "queries/*",
+  "src/*",
+  "tree-sitter.json",
+]
+
+[lib]
+name = "tree_sitter_tscript"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

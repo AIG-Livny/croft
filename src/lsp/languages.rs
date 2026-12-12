@@ -28,6 +28,13 @@ struct LangTable {
     /// File-name patterns, split on `/`, checked before `by_ext`.
     by_name: Vec<(Vec<String>, Language)>,
     records: HashMap<&'static str, LangRecord>,
+    /// The same two tables for the extensions the USER installed, minus the
+    /// ones in the disabled set. Bundled claims are the baseline every editor
+    /// feature already knows; these are the ones that retarget a file type the
+    /// user added on top of it, and they are what a highlighter consults to see
+    /// an extension take a file type over (lang-tscript claiming `.ts`).
+    user_by_ext: HashMap<String, Language>,
+    user_by_name: Vec<(Vec<String>, Language)>,
 }
 
 /// The root-marker slices handed out by [`intern_markers`], so a rebuilt
@@ -52,22 +59,40 @@ fn intern_markers(markers: &[String]) -> &'static [&'static str] {
 }
 
 impl LangTable {
-    fn from_sources(sources: &[&str]) -> Self {
+    /// Built from `sources`: first the `BUNDLED_MANIFESTS` many of them, then
+    /// the extensions the user installed. `disabled` names the extensions the
+    /// user switched off; they claim no file types, so whatever one had taken
+    /// over (for lang-tscript, `.ts`) goes back to the built-in table.
+    fn from_sources(sources: &[&str], disabled: &BTreeSet<String>) -> Self {
         let mut by_ext = HashMap::new();
         let mut by_name = Vec::new();
         let mut records = HashMap::new();
-        for src in sources {
+        let mut user_by_ext = HashMap::new();
+        let mut user_by_name = Vec::new();
+        let bundled = manifest::BUNDLED_MANIFESTS.len();
+        for (index, src) in sources.iter().enumerate() {
             let Ok(m) = manifest::parse(src) else {
                 continue;
             };
+            let from_user = index >= bundled;
+            if from_user && disabled.contains(&m.id) {
+                continue;
+            }
             for decl in &m.languages {
                 let id = manifest::intern(&decl.id);
                 let lang = Language(id);
                 for ext in &decl.extensions {
-                    by_ext.insert(ext.to_ascii_lowercase(), lang);
+                    let ext = ext.to_ascii_lowercase();
+                    by_ext.insert(ext.clone(), lang);
+                    if from_user {
+                        user_by_ext.insert(ext, lang);
+                    }
                 }
                 for pattern in &decl.filenames {
-                    let parts = pattern.split('/').map(str::to_string).collect();
+                    let parts: Vec<_> = pattern.split('/').map(str::to_string).collect();
+                    if from_user {
+                        user_by_name.push((parts.clone(), lang));
+                    }
                     by_name.push((parts, lang));
                 }
                 records.insert(
@@ -83,9 +108,17 @@ impl LangTable {
             by_ext,
             by_name,
             records,
+            user_by_ext,
+            user_by_name,
         }
     }
 }
+
+/// The tscript language extension's manifest, byte for byte. It ships in
+/// `CATALOG_MANIFESTS` as an AVAILABLE entry; this copy is how tests add it.
+#[cfg(test)]
+pub(crate) const TSCRIPT_MANIFEST: &str =
+    include_str!("../../assets/catalog/lang-tscript/extension.toml");
 
 /// The active table. Readers take a snapshot, so a rebuild never waits on
 /// a lookup in progress, and a lookup that calls another sees one table.
@@ -116,20 +149,26 @@ fn table() -> Arc<LangTable> {
     TABLE
         .write()
         .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(|| Arc::new(LangTable::from_sources(manifest::BUNDLED_MANIFESTS)))
+        .get_or_insert_with(|| {
+            Arc::new(LangTable::from_sources(
+                manifest::BUNDLED_MANIFESTS,
+                &BTreeSet::new(),
+            ))
+        })
         .clone()
 }
 
 /// Rebuild the table from the bundled manifests plus `user`, the extensions
-/// installed now. Called when the LSP manager starts and again whenever an
-/// extension is added or removed (#1842), so the added one's files resolve
-/// from then on and the removed one's stop. Under test the table serves only
-/// the calling thread: a test that adds an extension must not change what
-/// the tests running beside it resolve.
-pub fn reload_with_user_sources(user: &[&str]) {
+/// installed now, and `disabled`, the ones switched off: a disabled one claims
+/// no file type, so a file type it had taken over is handed back. Called when
+/// the LSP manager starts and again whenever an extension is added, removed or
+/// toggled (#1842), so the added one's files resolve from then on and the
+/// removed one's stop. Under test the table serves only the calling thread: a
+/// test that adds an extension must not change what the tests beside it resolve.
+pub fn reload_with_user_sources(user: &[&str], disabled: &BTreeSet<String>) {
     let mut sources: Vec<&str> = manifest::BUNDLED_MANIFESTS.to_vec();
     sources.extend_from_slice(user);
-    let table = Arc::new(LangTable::from_sources(&sources));
+    let table = Arc::new(LangTable::from_sources(&sources, disabled));
     #[cfg(test)]
     TABLE_FOR_THIS_TEST_THREAD.with(|t| *t.borrow_mut() = Some(table));
     #[cfg(not(test))]
@@ -189,6 +228,44 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
                 .any(|i| wildcard_match(rest, &tail[i..]))
         }
     }
+}
+
+/// The language an extension the USER installed claims for a file extension,
+/// or `None` if nothing the user added claims it (and nothing a disabled
+/// extension claims). Bundled claims stay invisible here on purpose: they are
+/// the baseline every feature already resolves, and this lookup is for the one
+/// a user added on top of it — lang-tscript taking `.ts` from TypeScript.
+pub fn user_claim_for_extension(ext: &str) -> Option<Language> {
+    let by_ext = &table().user_by_ext;
+    if ext.bytes().any(|b| b.is_ascii_uppercase()) {
+        by_ext.get(&ext.to_ascii_lowercase()).copied()
+    } else {
+        by_ext.get(ext).copied()
+    }
+}
+
+/// [`user_claim_for_extension`] for a path: a user file-name pattern first,
+/// then its extension.
+pub fn user_claim_for_path(path: &Path) -> Option<Language> {
+    let names = || path.components().filter_map(|c| c.as_os_str().to_str());
+    let count = names().count();
+    table()
+        .user_by_name
+        .iter()
+        .find(|(parts, _)| {
+            parts.len() <= count
+                && parts
+                    .iter()
+                    .rev()
+                    .zip(names().rev())
+                    .all(|(pattern, name)| wildcard_match(pattern, name))
+        })
+        .map(|(_, lang)| *lang)
+        .or_else(|| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .and_then(user_claim_for_extension)
+        })
 }
 
 /// Resolve an LSP `languageId` to a known language, or `None`.
@@ -259,7 +336,10 @@ mod tests {
     #[test]
     fn codeql_sources_map_to_the_ql_language_once_added() {
         assert_eq!(from_extension("ql"), None, "not built in");
-        reload_with_user_sources(&[crate::mcp::registry_index::CODEQL_MANIFEST]);
+        reload_with_user_sources(
+            &[crate::mcp::registry_index::CODEQL_MANIFEST],
+            &BTreeSet::new(),
+        );
         assert_eq!(from_extension("ql"), Some(Language("ql")));
         assert_eq!(from_extension("qll"), Some(Language("ql")));
         assert_eq!(resolve("ql"), Some(Language("ql")));
@@ -268,19 +348,40 @@ mod tests {
             &["qlpack.yml", "codeql-pack.yml"]
         );
         // Uninstalled, its files stop resolving.
-        reload_with_user_sources(&[]);
+        reload_with_user_sources(&[], &BTreeSet::new());
         assert_eq!(from_extension("ql"), None);
         assert_eq!(resolve("ql"), None);
+    }
+
+    /// The fork's language extension claims a file type the built-in table
+    /// already had: installed, `.ts` resolves to tscript; disabled, the claim
+    /// is gone and `.ts` is TypeScript again.
+    #[test]
+    fn an_added_extension_reclaims_a_file_type_and_gives_it_back() {
+        assert_eq!(user_claim_for_extension("ts"), None, "nothing added yet");
+        reload_with_user_sources(&[TSCRIPT_MANIFEST], &BTreeSet::new());
+        assert_eq!(
+            user_claim_for_extension("ts"),
+            Some(Language("tscript")),
+            "added: the claim is the user's"
+        );
+        assert_eq!(from_extension("ts"), Some(Language("tscript")));
+        let mut off = BTreeSet::new();
+        off.insert(String::from("lang-tscript"));
+        reload_with_user_sources(&[TSCRIPT_MANIFEST], &off);
+        assert_eq!(user_claim_for_extension("ts"), None, "disabled: no claim");
+        assert_eq!(from_extension("ts"), Some(Language::TYPESCRIPT));
+        reload_with_user_sources(&[], &BTreeSet::new());
     }
 
     /// Rebuilding the table as extensions come and go hands back what the
     /// last build leaked rather than leaking it again.
     #[test]
     fn a_rebuilt_table_leaks_nothing_new() {
-        reload_with_user_sources(&[]);
+        reload_with_user_sources(&[], &BTreeSet::new());
         let markers = root_markers(Language::LUA);
         let id = resolve("lua").expect("bundled").lsp_id();
-        reload_with_user_sources(&[]);
+        reload_with_user_sources(&[], &BTreeSet::new());
         assert!(std::ptr::eq(markers, root_markers(Language::LUA)));
         assert!(std::ptr::eq(id, resolve("lua").expect("bundled").lsp_id()));
     }
@@ -346,7 +447,7 @@ root_markers = ["build.zig", "build.zig.zon"]
     fn a_user_manifest_contributes_a_new_language_with_zero_rust() {
         // Built locally (not the global table) so the test stays hermetic, but
         // exercises the exact code path init_with_user_sources uses at startup.
-        let t = LangTable::from_sources(&[ZIG_MANIFEST]);
+        let t = LangTable::from_sources(&[ZIG_MANIFEST], &BTreeSet::new());
         let zig = Language("zig");
         assert_eq!(t.by_ext.get("zig"), Some(&zig));
         assert_eq!(t.by_ext.get("zon"), Some(&zig));

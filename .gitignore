@@ -16,6 +16,7 @@ preview*.svg
 # Added by cargo
 
 /target
+vendor/*/target/
 
 # Per-machine cargo build-jobs cap; local-only, never committed. Capping jobs
 # (half the cores is a reasonable default) keeps a build from pinning a shared

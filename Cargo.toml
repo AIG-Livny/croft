@@ -264,6 +264,10 @@ tree-sitter-make = "1.1"
 tree-sitter-containerfile = "0.9"
 tree-sitter-cpp = "0.23.4"
 tree-sitter-c = "0.24.2"
+# tscript: the language the Astra test suites are written in (`.ts`, not
+# TypeScript). Vendored under vendor/ because it is not on crates.io;
+# build_ts_pack.rs finds a grammar crate's C sources there.
+tree-sitter-tscript = { path = "vendor/tree-sitter-tscript", version = "0.1.0" }
 
 # `trash` has no android backend: its freedesktop backend is gated
 # `not(target_os = "android")`, so on android the crate fails to compile

@@ -1,0 +1,19 @@
+# Catalog entry (language): tscript, the language the Astra test suites are
+# written in (src/ts/**/*.ts). Available to add from the Extensions panel; not
+# installed until the user adds it. On add, this manifest is written into
+# ~/.config/croft/extensions/lang-tscript/ and loaded like any installed
+# extension. Nothing to download: the grammar is built into the binary
+# (vendor/tree-sitter-tscript), so this manifest is only what claims the file
+# type. While it is installed and enabled `.ts` opens as tscript; uninstall it
+# or switch it off and `.ts` is TypeScript again.
+id = "lang-tscript"
+name = "tscript (test language)"
+description = "Highlight .ts files as tscript, the language the Astra test suites are written in. While it is on, .ts means tscript; TypeScript keeps .tsx, .mts and .cts."
+builtin = false
+api_version = 1
+
+# The one contribution: the file type. Highlighting comes from the grammar the
+# binary already carries; no language server ships with it.
+[[languages]]
+id = "tscript"
+extensions = ["ts"]

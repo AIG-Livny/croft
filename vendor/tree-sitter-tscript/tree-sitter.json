@@ -1,0 +1,20 @@
+{
+  "grammars": [
+    {
+      "name": "tscript",
+      "camelcase": "Tscript",
+      "scope": "source.tscript",
+      "path": ".",
+      "file-types": ["ts"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "tscript grammar: the language the Astra test suites are written in",
+    "authors": [{ "name": "AIG" }],
+    "links": { "repository": "https://github.com/AIG-Livny/croft" }
+  },
+  "bindings": { "c": false, "go": false, "node": false, "python": false, "rust": false, "swift": false }
+}

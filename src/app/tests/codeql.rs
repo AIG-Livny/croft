@@ -652,10 +652,20 @@ fn adding_codeql_registers_its_language_server_without_a_relaunch() {
         .push_diagnostics_for_test(report());
     app.drain_lsp_diagnostics();
     assert_eq!(left(&app), ["Markdown Lint"], "nothing would clear it");
+    // An extension the user installed is held to its switch: off, it claims no
+    // file type, so a file type it had taken over is handed back (which is how
+    // lang-tscript gives `.ts` back to TypeScript). Bundled languages are
+    // unaffected: a disabled bundled server still resolves its files.
+    assert_eq!(
+        Language::from_extension("ql"),
+        None,
+        "turned off, its file type goes with it"
+    );
+    app.set_extension_enabled("codeql", true);
     assert_eq!(
         Language::from_extension("ql"),
         Some(ql),
-        "a disabled extension keeps its language"
+        "and on again, `.ql` resolves"
     );
     app.set_extension_enabled("codeql", true);
     assert!(registered(&app), "turned back on, it returns");

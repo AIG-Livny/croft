@@ -577,14 +577,16 @@ impl LspManager {
             &crate::lsp::manifest::user_extensions_dir(),
         );
         let user_refs: Vec<&str> = user_sources.iter().map(String::as_str).collect();
-        // The language table keeps every language identity (so file detection and
-        // highlighting stay intact); only server registration honors the disable
-        // set, so a disabled LSP extension stops spawning without losing its
-        // language. The set is read from prefs at construction; a live add,
-        // removal or toggle reaches a running manager through
-        // `reload_extensions`.
-        crate::lsp::languages::reload_with_user_sources(&user_refs);
+        // The language table keeps every bundled language identity (so file
+        // detection and highlighting stay intact) and only server registration
+        // honors the disable set, so a disabled LSP extension stops spawning
+        // without losing its language. An extension the user installed is held
+        // to its switch: disabled, it claims no file type, and one it had taken
+        // over (`.ts` for lang-tscript) goes back. The set is read from prefs at
+        // construction; a live add, removal or toggle reaches a running manager
+        // through `reload_extensions`.
         let disabled = crate::prefs::Prefs::load_or_default().disabled_extensions;
+        crate::lsp::languages::reload_with_user_sources(&user_refs, &disabled);
         let registry = ServerRegistry::with_user_extensions_filtered(&user_refs, &disabled);
         let registered_servers = registered_servers_of(&registry);
         runtime.handle().spawn(worker_loop(

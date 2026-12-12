@@ -845,6 +845,11 @@ pub enum LangKind {
     /// `<style>` blocks in the language their `lang` attribute names.
     Vue,
     Svelte,
+    /// The Astra test language (`src/ts/**/*.ts`): line-oriented, expanded by
+    /// m4 before `tscriptc` sees it, and unrelated to TypeScript despite
+    /// sharing the `.ts` extension. The `lang-tscript` extension is what
+    /// claims `.ts` for it.
+    Tscript,
 }
 
 /// Display name for a language mode, matching VS Code's status-bar labels.
@@ -879,6 +884,7 @@ pub fn language_label(lang: Option<LangKind>) -> &'static str {
         Some(LangKind::Dockerfile) => "Dockerfile",
         Some(LangKind::Vue) => "Vue",
         Some(LangKind::Svelte) => "Svelte",
+        Some(LangKind::Tscript) => "tscript",
     }
 }
 
@@ -914,6 +920,7 @@ pub fn language_for(kind: LangKind) -> tree_sitter::Language {
         LangKind::Make => tree_sitter_make::LANGUAGE.into(),
         LangKind::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
         LangKind::Vue | LangKind::Svelte => tree_sitter_html::LANGUAGE.into(),
+        LangKind::Tscript => tree_sitter_tscript::LANGUAGE.into(),
     }
 }
 
@@ -966,6 +973,17 @@ pub fn lang_for_path(path: &std::path::Path) -> Option<LangKind> {
             return Some(lang);
         }
     }
+    // An extension the user installed may claim this file's type for a
+    // language croft highlights: that is how lang-tscript takes `.ts` from
+    // TypeScript while it is on, and how giving it back hands `.ts` back
+    // (the table rebuild of #1842 already runs on add, remove and toggle). A
+    // claim for a language this binary has no grammar for falls through to the
+    // tables below.
+    if let Some(kind) = crate::lsp::languages::user_claim_for_path(path)
+        .and_then(|lang| lang_for_language_id(lang.lsp_id()))
+    {
+        return Some(kind);
+    }
     let name = path.file_name()?.to_str()?;
     let by_name = match name {
         "Dockerfile" | "Containerfile" | "dockerfile" | "containerfile" => {
@@ -1017,6 +1035,7 @@ pub fn lang_for_language_id(id: &str) -> Option<LangKind> {
         "dockerfile" => LangKind::Dockerfile,
         "vue" => LangKind::Vue,
         "svelte" => LangKind::Svelte,
+        "tscript" => LangKind::Tscript,
         _ => return None,
     })
 }
@@ -1426,6 +1445,14 @@ fn build_config(kind: LangKind) -> Option<HighlightConfiguration> {
             "html",
             tree_sitter_html::HIGHLIGHTS_QUERY,
             SFC_INJECTIONS_QUERY,
+            "",
+        )
+        .ok()?,
+        LangKind::Tscript => HighlightConfiguration::new(
+            tree_sitter_tscript::LANGUAGE.into(),
+            "tscript",
+            tree_sitter_tscript::HIGHLIGHTS_QUERY,
+            "",
             "",
         )
         .ok()?,
@@ -3338,5 +3365,128 @@ fn f() {\n\
                 .unwrap_or_else(|| panic!("{kind:?}: no span on {kw_word:?}"));
             assert_eq!(kw_span.style, keyword, "{kind:?}: {kw_word:?}");
         }
+    }
+
+    /// tscript: the block directives (`!!`, `>>`), the `$(...)` call name, the
+    /// `#` line comment, a named parameter, and the raw lines a block carries.
+    #[test]
+    fn tscript_colours_its_directives_calls_and_comments() {
+        let p = SyntaxPalette::BASE16;
+        let src = "# meta: working\n!! capture=on\n$(init_term)\n>>\nHello world!\n\n";
+        let mut reg = LangRegistry::new();
+        let ls = compute_line_starts(src.as_bytes());
+        let h = highlight_text_with_palette(&mut reg, LangKind::Tscript, src.as_bytes(), &ls, &p).0;
+        for (row, word, role) in [
+            (0usize, "# meta: working", "comment"),
+            (1, "!!", "keyword"),
+            (1, "capture=on", "variable.parameter"),
+            (2, "init_term", "function"),
+            (3, ">>", "keyword"),
+            (4, "Hello", "text.literal"),
+        ] {
+            let line = src.lines().nth(row).unwrap();
+            let span = span_at(&h[row], line, word)
+                .unwrap_or_else(|| panic!("tscript: no span on {word:?}"));
+            assert_eq!(
+                span.style,
+                palette_style_for_name(&p, role),
+                "tscript: {word:?} is {role}"
+            );
+        }
+    }
+
+    /// A block body is the text the run's output is compared against, so an
+    /// `=` inside it is data: `COUNT=0` colours like the dashes around it, not
+    /// like the `lines=auto` parameter of the directive line above it.
+    #[test]
+    fn a_tscript_block_body_reads_its_equals_signs_as_text() {
+        let p = SyntaxPalette::BASE16;
+        let src = ">>lines=auto\n--- END DUMP COUNT=0 ---\n\n";
+        let mut reg = LangRegistry::new();
+        let ls = compute_line_starts(src.as_bytes());
+        let h = highlight_text_with_palette(&mut reg, LangKind::Tscript, src.as_bytes(), &ls, &p).0;
+        let dir = src.lines().next().unwrap();
+        let body = src.lines().nth(1).unwrap();
+        let param =
+            span_at(&h[0], dir, "lines=auto").expect("the directive's parameter has a span");
+        assert_eq!(
+            param.style,
+            palette_style_for_name(&p, "variable.parameter"),
+            "a directive line's name=value is still a parameter"
+        );
+        for word in ["---", "DUMP", "COUNT=0"] {
+            let span = span_at(&h[1], body, word)
+                .unwrap_or_else(|| panic!("tscript body: no span on {word:?}"));
+            assert_eq!(
+                span.style,
+                palette_style_for_name(&p, "text.literal"),
+                "tscript body: {word:?} is part of the compared text"
+            );
+        }
+    }
+
+    /// While lang-tscript is installed and enabled `.ts` opens as tscript;
+    /// switched off, or uninstalled, `.ts` is TypeScript again. The table the
+    /// LSP side rebuilds on add, remove and toggle (#1842) is what the editor
+    /// reads here, so the switch needs no relaunch.
+    #[test]
+    fn lang_tscript_moves_dot_ts_between_typescript_and_tscript() {
+        use std::collections::BTreeSet;
+        let path = std::path::Path::new("/repo/src/ts/search_paxes.ts");
+        crate::lsp::languages::reload_with_user_sources(&[], &BTreeSet::new());
+        assert_eq!(
+            lang_for_path(path),
+            Some(LangKind::TypeScript),
+            "nothing added: .ts stays TypeScript"
+        );
+        crate::lsp::languages::reload_with_user_sources(
+            &[crate::lsp::languages::TSCRIPT_MANIFEST],
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            lang_for_path(path),
+            Some(LangKind::Tscript),
+            "added: .ts is the test language"
+        );
+        let mut off = BTreeSet::new();
+        off.insert(String::from("lang-tscript"));
+        crate::lsp::languages::reload_with_user_sources(
+            &[crate::lsp::languages::TSCRIPT_MANIFEST],
+            &off,
+        );
+        assert_eq!(
+            lang_for_path(path),
+            Some(LangKind::TypeScript),
+            "switched off: TypeScript again"
+        );
+        crate::lsp::languages::reload_with_user_sources(&[], &BTreeSet::new());
+    }
+
+    /// A `files_associations` glob outranks an installed extension's claim: the
+    /// glob names a language for a file, the claim only replaces the built-in
+    /// guess. Astra's checkout ships `"*.ts": "shellscript"` in its
+    /// `.vscode/settings.json` (a mapped layer, `config_layers.rs`), which is
+    /// why a `.ts` test file came back as Shell Script with lang-tscript on.
+    #[test]
+    fn an_association_outranks_an_installed_extensions_claim() {
+        use std::collections::BTreeMap;
+        let (_tmp, root) = associated(&[("*.ts", "shellscript")]);
+        let path = root.join("src/ts/search_paxes.ts");
+        crate::lsp::languages::reload_with_user_sources(
+            &[crate::lsp::languages::TSCRIPT_MANIFEST],
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(
+            lang_for_path(&path),
+            Some(LangKind::Bash),
+            "the glob wins over the claim"
+        );
+        set_file_associations(&root, &BTreeMap::new());
+        assert_eq!(
+            lang_for_path(&path),
+            Some(LangKind::Tscript),
+            "drop the glob and the claim is what is left"
+        );
+        crate::lsp::languages::reload_with_user_sources(&[], &std::collections::BTreeSet::new());
     }
 }

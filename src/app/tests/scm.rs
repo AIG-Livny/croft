@@ -6621,10 +6621,10 @@ fn revert_file_restores_disk_text_supports_undo_and_handles_clean_or_untitled() 
 }
 
 /// Non-UTF-8 Source Control diffs decode via the open tab's encoding
-/// (Windows-1252) or BOM when closed (UTF-16), and refuse hunk staging so
-/// UTF-8 patch bytes never corrupt non-UTF-8 blobs.
+/// (Windows-1252) or BOM when closed (UTF-16); a legacy-encoded file stages
+/// hunks through the file's own encoding, never as UTF-8 bytes (#1242).
 #[test]
-fn non_utf8_source_control_diffs_decode_and_refuse_hunk_staging() {
+fn non_utf8_source_control_diffs_decode_and_stage_hunks_in_their_encoding() {
     let (tmp, f) = encoded_repo("latin1.txt", LATIN1_HEAD, LATIN1_ADDED);
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.editor.open_pinned(&f).unwrap();
@@ -6661,10 +6661,10 @@ fn non_utf8_source_control_diffs_decode_and_refuse_hunk_staging() {
         .count();
     assert_eq!(changed, 1, "only the added line differs");
     app.stage_hunk_at_caret();
-    assert!(app.status.contains("windows-1252"), "{}", app.status);
+    assert!(app.status.contains("Staged hunk"), "{}", app.status);
     assert_eq!(
         git_stdout_untrimmed(tmp.path(), &["diff", "--cached", "--name-only"]),
-        ""
+        "latin1.txt\n"
     );
 
     let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
@@ -7763,21 +7763,6 @@ fn commit_all_refuses_while_merge_conflicts_are_unresolved() {
     );
 }
 
-/// Workspace `tl/` holding the repo `tl/sub/` (#1227): the workspace root
-/// is in no repo, so its worker has no `repo_root`.
-fn nested_repo_1227() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let sub = tmp.path().join("sub");
-    std::fs::create_dir(&sub).unwrap();
-    git_init_with_identity(&sub);
-    let f = sub.join("plain.txt");
-    std::fs::write(&f, "one\ntwo\n").unwrap();
-    for args in [vec!["add", "."], vec!["commit", "-m", "plain", "--quiet"]] {
-        let _ = git_succeeds(&sub, &args);
-    }
-    (tmp, f)
-}
-
 #[test]
 fn git_gutter_baseline_comes_from_a_repo_below_the_workspace_root() {
     let (tmp, f) = nested_repo_1227();
@@ -7834,43 +7819,6 @@ fn source_control_still_offers_initialize_with_no_repo_below() {
     let _ = draw_buffer(&mut app, 140, 50);
     assert!(app.source_control.nested_repos.is_empty());
     assert!(app.source_control.last_init_repo_button_area.width > 0);
-}
-
-/// `app/` with a submodule `lib` whose checked-out commit moved past the
-/// recorded one and whose working tree is dirty, plus a tracked `a.txt`.
-fn repo_with_moved_dirty_submodule() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let lib = tmp.path().join("libsrc");
-    let app = tmp.path().join("app");
-    for dir in [&lib, &app] {
-        std::fs::create_dir_all(dir).unwrap();
-        git_init_with_identity(dir);
-    }
-    std::fs::write(lib.join("lib.txt"), "v1\n").unwrap();
-    git_ok(&lib, &["add", "."]);
-    git_ok(&lib, &["commit", "-qm", "l1"]);
-    std::fs::write(app.join("a.txt"), "one\n").unwrap();
-    git_ok(
-        &app,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "-q",
-            "../libsrc",
-            "lib",
-        ],
-    );
-    git_ok(&app, &["add", "."]);
-    git_ok(&app, &["commit", "-qm", "app1"]);
-    let inner = app.join("lib");
-    git_ok(&inner, &["config", "user.email", "a@b"]);
-    git_ok(&inner, &["config", "user.name", "a"]);
-    std::fs::write(inner.join("lib.txt"), "v2\n").unwrap();
-    git_ok(&inner, &["commit", "-qam", "l2"]);
-    std::fs::write(inner.join("lib.txt"), "v2\ndirty\n").unwrap();
-    (tmp, app)
 }
 
 /// Clicking a changed submodule shows what moved in it, the commit range
@@ -7988,39 +7936,6 @@ fn the_selected_source_control_change_is_announced() {
         app.a11y_snapshot().item.as_deref(),
         Some("app.py, modified")
     );
-}
-
-/// The issue's fork setup (#1445): `up` with `main` and `feat`, cloned to
-/// `clone` (so `origin`, with its `origin/HEAD`), plus `upstream` pointing
-/// at `up` too, and `my/fork`, a remote whose name holds a `/`, carrying a
-/// `solo` branch no other remote has.
-fn clone_with_two_remotes() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let up = tmp.path().join("up");
-    std::fs::create_dir(&up).unwrap();
-    git_init(&up);
-    git_ok(&up, &["commit", "-q", "--allow-empty", "-m", "i"]);
-    git_ok(&up, &["branch", "feat"]);
-    let fork = tmp.path().join("fork");
-    git_ok(tmp.path(), &["clone", "-q", "up", "fork"]);
-    git_ok(&fork, &["branch", "solo"]);
-    git_ok(tmp.path(), &["clone", "-q", "up", "clone"]);
-    let clone = tmp.path().join("clone");
-    git_ok(&clone, &["remote", "add", "upstream", "../up"]);
-    git_ok(&clone, &["remote", "add", "my/fork", "../fork"]);
-    git_ok(&clone, &["fetch", "-q", "--all"]);
-    (tmp, clone)
-}
-
-/// Open the Checkout picker on `clone`, type `query` and press Enter.
-fn pick_branch(clone: &std::path::Path, query: &str) -> App {
-    let mut app = App::new(clone.to_path_buf()).unwrap();
-    app.open_branch_picker();
-    for c in query.chars() {
-        app.handle_branch_picker_key(key(KeyCode::Char(c), KeyModifiers::NONE));
-    }
-    app.handle_branch_picker_key(key(KeyCode::Enter, KeyModifiers::NONE));
-    app
 }
 
 /// #1445: a clone's `origin/HEAD`, which git shortens to plain `origin`,

@@ -23,8 +23,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("src/pane_host.rs", "terminal::ansi_rows_from"),
     ("src/pane_host.rs", "terminal::resize_term"),
     ("src/scrubber.rs", "editor::Editor"),
+    ("src/scrubber.rs", "editor::decode_blob"),
     ("src/scrubber.rs", "editor::split_into_lines"),
     ("src/testing/worker.rs", "testing::TestingPanel"),
+    ("src/tscript_suggest.rs", "editor::read_text_for_listing"),
     ("src/view_ipc.rs", "editor::Editor"),
 ];
 

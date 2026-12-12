@@ -71,6 +71,7 @@ mod iterm2_inline;
 mod jobs;
 mod jsonc;
 mod jsonc_edit;
+mod key_layout;
 mod keymap;
 mod launcher;
 mod line_edit;

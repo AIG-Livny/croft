@@ -3,6 +3,24 @@
 
 use super::*;
 
+/// The same chord inside a focused shell: `key_to_bytes` has no control byte for
+/// a Cyrillic letter, so `Ctrl+с` once reached the child as nothing at all. The
+/// physical rewrite runs before the router, so the pane gets ^C like any other
+/// terminal would give it for the same two fingers.
+#[test]
+fn a_cyrillic_chord_sends_the_physical_control_byte_to_the_shell() {
+    let typed = key(KeyCode::Char('с'), KeyModifiers::CONTROL);
+    assert!(
+        key_to_bytes(typed, false).is_empty(),
+        "what the child used to see, and the reason nothing happened"
+    );
+    assert_eq!(
+        key_to_bytes(crate::key_layout::physical_chord(typed), false),
+        vec![0x03],
+        "^C, as the same physical key spells it in a Latin layout"
+    );
+}
+
 /// #192 & #1133: narrow/tiny frames (down to 1 row and 8x3) render welcome,
 /// CSV, unsupported-terminal warning, command palette, file finder, and discard
 /// confirm without panicking; any key dismisses and swallows the terminal warning.

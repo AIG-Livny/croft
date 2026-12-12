@@ -911,6 +911,76 @@ fn voice_transcript_cancel_timing_and_delivery() {
     assert!(app.voice_handle.is_none());
 }
 
+/// The layout bug end to end: with a Russian layout on, `Ctrl+C` reaches croft
+/// as `Ctrl+с`, and the editor must still copy the selection — not type a `с`,
+/// not fall through to nothing.
+#[test]
+fn a_chord_typed_on_a_russian_layout_reaches_the_command_it_is_named_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("c.txt");
+    std::fs::write(&f, "one\ntwo").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus = Pane::Editor;
+    app.handle_key(key(KeyCode::End, KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(app.editor.selection_text(), "one", "precondition");
+
+    app.handle_key(key(KeyCode::Char('с'), KeyModifiers::CONTROL))
+        .unwrap();
+
+    assert_eq!(
+        crate::clipboard::last_copy().as_deref(),
+        Some("one"),
+        "the c key is с on this layout"
+    );
+    assert_eq!(
+        app.editor.lines,
+        vec!["one", "two"],
+        "the letter croft read for the chord was typed nowhere"
+    );
+}
+
+/// `Ctrl+Shift+P` is a predicate over the letter, so it misses a layout's
+/// spelling exactly like a handler does; the rewrite happens ahead of both.
+#[test]
+fn a_shifted_chord_typed_on_a_russian_layout_opens_the_command_palette() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    assert!(app.command_palette.is_none(), "precondition");
+    app.handle_key(key(
+        KeyCode::Char('з'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert!(
+        app.command_palette.is_some(),
+        "з sits where the US layout has p"
+    );
+}
+
+/// What must NOT change: the reason anyone has a second layout. Every one of
+/// these reaches the buffer as itself, chords and all — a layout's capital with
+/// SHIFT alone included, since croft never rewrites an unmodified key.
+#[test]
+fn a_second_layout_still_types_its_own_letters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("c.txt");
+    std::fs::write(&f, "тест\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus = Pane::Editor;
+    app.handle_key(key(KeyCode::End, KeyModifiers::NONE))
+        .unwrap();
+    for (c, m) in [
+        ('ф', KeyModifiers::NONE),
+        ('С', KeyModifiers::SHIFT),
+        ('ё', KeyModifiers::NONE),
+    ] {
+        app.handle_key(key(KeyCode::Char(c), m)).unwrap();
+    }
+    assert_eq!(app.editor.lines, vec!["тестфСё"]);
+}
 /// #2602: a session whose reader crashed before it had a result ends, the
 /// status line says so, and the next tap starts a session instead of
 /// cancelling the dead one again.

@@ -711,6 +711,11 @@ impl App {
     #[inline(never)]
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
         let _turn = crate::proc::UiTurn::enter();
+        // A chord typed on a non-English layout arrives as that layout's letter
+        // (`Ctrl+C` as `Ctrl+с`); the app matches the physical key, and this is
+        // the one place every key enters it, so no dispatch path sees the raw
+        // chord. Only modified keys change — see `crate::key_layout`.
+        let key = crate::key_layout::physical_chord(key);
         let key = if self.legacy_ctrl_punct {
             legacy_ctrl_punct(key)
         } else {

@@ -11,7 +11,14 @@ Per platform:
 * **Termux/Android** — `Ctrl` is the command modifier: every `Cmd` chord works with `Ctrl`.
 
 * **Touch, no hardware keyboard** — tap the editor, terminal, or Search input to raise the on-screen keyboard, then tap its one-shot `ctrl` / `alt` keys before a letter (`ctrl` then `p` opens Quick Open). `⌄` dismisses it.
+### Keyboard layouts
 
+Chords are matched by the **physical key**, so a `Ctrl`, `Alt` or `Cmd` chord works whatever layout is active: `Ctrl+C` typed on a Russian layout arrives as `Ctrl+с`, and croft copies anyway. A letter typed **without** a modifier is never rewritten — `с` types `с`, which is the whole point of having the layout — so nothing about typing in another language changes.
+
+* Needs a terminal that reports the modifier: **kitty, Ghostty, WezTerm, foot, Alacritty**. xterm, and the VTE-based ones (GNOME Terminal, Tilix) unless their kitty-keyboard-protocol support is enabled, report `Ctrl+с` as a bare `с`, with no `Ctrl` at all — indistinguishable from typing, and no application can recover the chord. `croft keys` prints what your terminal sends for any key.
+* Bound chords follow the same rule: `"key": "ctrl+shift+p"` fires when the layout spells `p` as `з`, and the Keyboard Shortcuts editor records the physical chord.
+* The letters croft knows are the Russian layout's; they come from the system's own XKB data (`scripts/gen_key_layout.py`), so another layout is rows away. Ask on the issue if yours is missing.
+* ASCII-level differences are deliberately **not** guessed: AZERTY puts `q` where QWERTY puts `a`, and rewriting ASCII chords without knowing the active layout would break them for everyone else.
 ## Global
 
 | Keys | Action |

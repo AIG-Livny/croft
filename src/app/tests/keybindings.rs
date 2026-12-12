@@ -5,6 +5,26 @@ use super::*;
 
 // ---- Mouse gesture bindings & dispatch -------------------------------------
 
+/// A VS Code chord carried over in `keybindings.json` is written with the
+/// physical key's letter, so it fires when the user's layout spells that key
+/// with a different one: the rewrite runs ahead of the keymap lookup, which is
+/// what `Chord::from_event` builds its comparison from.
+#[test]
+fn a_bound_chord_fires_when_the_layout_spells_its_letter_differently() {
+    let (mut app, _tmp) =
+        tree_app_with_keymap(r#"[{"key": "ctrl+shift+p", "command": "quick_open"}]"#);
+    assert!(app.file_finder.is_none(), "precondition");
+    app.handle_key(key(
+        KeyCode::Char('з'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert!(
+        app.file_finder.is_some(),
+        "з sits where the US layout has p: the bound chord, not the layout's letter"
+    );
+}
+
 /// Bound mouse gestures dispatch by clicked region (`file_tree` vs `editor`),
 /// dismiss hover and tab tooltips on fire, and match wheel gestures strictly by
 /// modifier set.

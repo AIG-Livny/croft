@@ -10,6 +10,7 @@ croft follows VS Code's Linux convention: the command modifier is `Ctrl`.
 
 * A `Cmd` chord from the [keybindings reference](KEYBINDINGS.md) works as the same chord with `Ctrl` (`Ctrl`+`P` for Quick Open, `Ctrl`+`F` for Find). Some terminals — notably **Ghostty**, **kitty**, and **WezTerm** — bind several `Ctrl+Shift` chords by default (like `Ctrl+Shift+P` and `Ctrl+Shift+E`); in those, either press `Super+Shift+<key>` (zero setup) or forward them (see [below](#super-and-the-kitty-keyboard-protocol)).
 * The Command Palette, the Keyboard Shortcuts view, the right-click menus and the Customize Layout popup spell chords that way (`Ctrl+/`, not `Cmd+/` or `⌘/`), and use `Super` for the few chords below with no `Ctrl` form.
+* A chord typed while a **non-English keyboard layout** is active is matched by the physical key, so `Ctrl`+`C` copied from a Russian layout means the same two fingers ([keyboard layouts](KEYBINDINGS.md#keyboard-layouts)). Like the `Ctrl`+`Shift` chords above, it needs a terminal that reports the modifier; a legacy terminal sends a bare `с` and there is nothing to tell apart from typing.
 
 The `Cmd+K` chords follow suit: `Ctrl`+`K` is the leader (`Ctrl`+`K` `B` opens Testing, `Ctrl`+`K` `Ctrl`+`S` the Keyboard Shortcuts editor). Two places keep `Ctrl`+`K` for themselves:
 

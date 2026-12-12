@@ -166,6 +166,10 @@ impl App {
             }
             items = self.word_completion_items(&prefix);
         }
+        // tscript declares its own vocabulary and no server reports it, so the
+        // macros the buffer declares go first: a test module's word list runs
+        // to thousands of entries and would bury them.
+        items.splice(..0, self.tscript_completion_items(&prefix));
         let lang = self.editor.scope_id();
         for snip in self.snippets.matching(&prefix, lang) {
             items.push(snippet_completion_item(snip));
@@ -371,7 +375,10 @@ impl App {
         });
         self.completion.explicit = words;
         let words = words && self.word_suggestions != crate::word_suggest::WordSuggestions::Off;
-        if asked.is_none() && !words {
+        // A language with something local to offer answers with no server and
+        // no word list, so neither of them can be the gate for it.
+        let local = self.editor.scope_id() == crate::tscript_suggest::SCOPE_ID;
+        if asked.is_none() && !(words || local) {
             return;
         }
         let id = asked.unwrap_or_else(|| {
@@ -385,7 +392,7 @@ impl App {
         self.completion.reask_due = false;
         self.completion.ask_due = None;
         self.completion.words = words;
-        if words && !served {
+        if (words && !served) || local {
             self.apply_completion_result(crate::lsp::manager::CompletionResult {
                 request_id: id,
                 path: path.unwrap_or_default(),
@@ -439,10 +446,117 @@ impl App {
         .collect()
     }
 
+    /// The macros the open tscript buffer can call, as the calls they stand
+    /// for: what a `.ts` test file has instead of a language server, since
+    /// `$(flt_task_log tlg_type mode=regex)` is only in the suite's own files.
+    /// Empty for every other language, so this is cheap to call from the
+    /// merge point whatever the caret's buffer is.
+    pub(super) fn tscript_completion_items(&self, prefix: &str) -> Vec<crate::lsp::CompletionItem> {
+        if self.editor.scope_id() != crate::tscript_suggest::SCOPE_ID {
+            return Vec::new();
+        }
+        // Inside a call of a macro the suite declares, what is being typed is
+        // an argument, not a name from the file's vocabulary: the list is that
+        // macro's remaining parameters. Elsewhere in the file the vocabulary is
+        // the macros themselves.
+        let parameters = self.tscript_parameters();
+        if !parameters.is_empty() {
+            return parameters;
+        }
+        let line = self
+            .editor
+            .lines
+            .get(self.editor.cursor_row)
+            .map_or("", String::as_str);
+        let ctx = crate::tscript_suggest::context_at(line, self.editor.cursor_col);
+        crate::tscript_suggest::items(&self.tscript_macros(), prefix, ctx)
+    }
+
+    /// The arguments the tscript call the caret stands in still expects, in the
+    /// order the macro declares them: the list a call is typing toward, and the
+    /// only thing worth opening the popup for at that position.
+    fn tscript_parameters(&self) -> Vec<crate::lsp::CompletionItem> {
+        crate::tscript_suggest::parameters(
+            &self.editor.lines,
+            (self.editor.cursor_row, self.editor.cursor_col),
+            &self.tscript_macros(),
+        )
+    }
+
+    /// The macros of the open tscript suite: its own `$(defmacro ...)` and the
+    /// ones its `include(...)` lines name. Read per ask, and the included
+    /// files are only re-read when one has changed on disk.
+    fn tscript_macros(&self) -> Vec<crate::tscript_suggest::Macro> {
+        crate::tscript_suggest::library(self.editor.path.as_deref(), &self.editor.lines)
+    }
+
+    /// The hints for the tscript call the caret stands in, from the macro that
+    /// declares it. `None` is the answer that closes the popup: the caret left
+    /// the call, or the call is a built-in's, whose parameters the file does
+    /// not hold.
+    fn tscript_signature_help(&self) -> Option<Vec<crate::lsp::manager::SignatureInfo>> {
+        crate::tscript_suggest::signature(
+            &self.editor.lines,
+            (self.editor.cursor_row, self.editor.cursor_col),
+            &self.tscript_macros(),
+        )
+        .map(|signature| vec![signature])
+    }
+
+    /// Which typed character asks for parameter hints. `(` and `,` are what
+    /// every server lists; tscript separates a call's arguments by whitespace,
+    /// so in it a space asks the same question. The line is a cheap gate for
+    /// that one, not the answer: a call begun on this line is worth the look,
+    /// and one carried over from an earlier line is already covered, because
+    /// an open popup is re-asked whenever the caret moves.
+    pub(super) fn signature_help_trigger(&self, c: char) -> bool {
+        if is_signature_help_trigger(c) {
+            return true;
+        }
+        c == ' '
+            && self.editor.scope_id() == crate::tscript_suggest::SCOPE_ID
+            && crate::tscript_suggest::call_open_ahead(
+                self.editor
+                    .lines
+                    .get(self.editor.cursor_row)
+                    .map_or("", String::as_str),
+                self.editor.cursor_col,
+            )
+    }
+
     /// Ask the server for parameter hints at the caret (typing `(` or `,`).
     pub fn trigger_signature_help(&mut self) {
         if self.editor.has_non_text_view() {
             return;
+        }
+        // tscript has no server to ask, so its hints are read off the
+        // `$(defmacro ...)` the file itself declares. Where that has nothing
+        // to say the ask below still runs, so a `.ts` a server does serve
+        // keeps being answered the way every other file is.
+        if self.editor.scope_id() == crate::tscript_suggest::SCOPE_ID {
+            if let Some(help) = self.tscript_signature_help()
+                && let Some((cx, cy)) = self.editor.cursor_screen_pos()
+            {
+                self.signature_help_popup = Some(
+                    crate::widgets::signature_help_popup::SignatureHelpPopup::new(
+                        help,
+                        0,
+                        (cx, cy),
+                        self.editor.path.clone().unwrap_or_default(),
+                        0,
+                    ),
+                );
+                // No id of ours: a server's late reply for this buffer
+                // must not overwrite what the buffer itself says.
+                self.signature_help_request_id = None;
+                self.signature_help_anchor = Some((
+                    self.editor.cursor_row,
+                    self.editor.cursor_col,
+                    self.editor.edit_seq,
+                ));
+                return;
+            }
+            self.dismiss_signature_help();
         }
         let Some(path) = self.editor.path.clone() else {
             return;
@@ -814,7 +928,7 @@ impl App {
                 }
                 // `console.` with the list open for `console` asks anew.
                 self.note_completion_typed(c);
-                if is_signature_help_trigger(c) {
+                if self.signature_help_trigger(c) {
                     self.trigger_signature_help();
                 }
                 true
@@ -891,17 +1005,48 @@ impl App {
     /// character the file's server lists in `triggerCharacters` asks, and
     /// so, with quick suggestions on, does the first letter of a word in
     /// code. Its later letters only filter the list, even a closed one; a
-    /// number or a letter typed into a word asks nothing.
+    /// number or a letter typed into a word asks nothing. tscript, which has
+    /// no server to list a trigger character, is asked at the one position its
+    /// own language has for it, below.
     pub(super) fn note_completion_typed(&mut self, c: char) {
         let Some(path) = self.editor.path.as_deref() else {
             return;
         };
+        let (row, col) = (self.editor.cursor_row, self.editor.cursor_col);
+        let line = self.editor.lines.get(row).map_or("", String::as_str);
+        // tscript has no server, so it has no trigger characters, and `(`
+        // could not be one anywhere: `mode=regex` makes an argument of what
+        // follows one. What its list belongs to is a position of its own
+        // language instead: the caret right after a `$(`, where every macro the
+        // suite declares is still a candidate and none of them is typed toward
+        // yet, and the space that opens a new argument inside such a call,
+        // where the candidates are that macro's own parameters. Only those two
+        // characters ask, so the letters typed after them merely filter, as
+        // they do for a server's trigger character. A suite with nothing to
+        // offer opens nothing: the ask lands on an empty list.
+        let asks = self.editor.scope_id() == crate::tscript_suggest::SCOPE_ID
+            && self.editor.caret_in_code()
+            && match c {
+                '(' => matches!(
+                    crate::tscript_suggest::context_at(line, col),
+                    crate::tscript_suggest::Context::InCall { .. }
+                ),
+                ' ' => {
+                    crate::tscript_suggest::call_open_ahead(line, col)
+                        && !self.tscript_parameters().is_empty()
+                }
+                _ => false,
+            };
+        if asks {
+            self.completion.ask_due = Some((CompletionTrigger::Invoked, path.to_path_buf()));
+            self.completion.origin = Some((row, col));
+            self.completion.request_id = None;
+            return;
+        }
         let lsp = self.lsp.manager.as_ref();
         let Some(triggers) = lsp.and_then(|l| l.completion_triggers(path)) else {
             return;
         };
-        let (row, col) = (self.editor.cursor_row, self.editor.cursor_col);
-        let line = self.editor.lines.get(row).map_or("", String::as_str);
         let quick = self.quick_suggestions
             && is_word_continuation(c)
             && !line.chars().nth(col).is_some_and(is_word_continuation)

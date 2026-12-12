@@ -1397,6 +1397,13 @@ pub fn build_compressed_grammars(manifest_dir: &Path, out_dir: &Path) {
             lang_fn: tree_sitter_toml_ng::LANGUAGE,
         },
         GrammarSpec {
+            id: "tscript",
+            crate_name: "tree-sitter-tscript",
+            src_subpath: "src",
+            ext_prefix: None,
+            lang_fn: tree_sitter_tscript::LANGUAGE,
+        },
+        GrammarSpec {
             id: "tsx",
             crate_name: "tree-sitter-typescript",
             src_subpath: "tsx/src",
@@ -1724,6 +1731,11 @@ pub fn build_compressed_grammars(manifest_dir: &Path, out_dir: &Path) {
             tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
         ),
         (
+            "tree_sitter_tscript",
+            "HIGHLIGHTS_QUERY",
+            tree_sitter_tscript::HIGHLIGHTS_QUERY,
+        ),
+        (
             "tree_sitter_typescript",
             "HIGHLIGHTS_QUERY",
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
@@ -1787,6 +1799,7 @@ pub fn build_compressed_grammars(manifest_dir: &Path, out_dir: &Path) {
         ("tree_sitter_rust", &[("LANGUAGE", "LANG_FN_RUST")]),
         ("tree_sitter_sequel", &[("LANGUAGE", "LANG_FN_SQL")]),
         ("tree_sitter_toml_ng", &[("LANGUAGE", "LANG_FN_TOML")]),
+        ("tree_sitter_tscript", &[("LANGUAGE", "LANG_FN_TSCRIPT")]),
         (
             "tree_sitter_typescript",
             &[

@@ -4090,9 +4090,12 @@ fn a_file_an_added_extension_claims_leaves_its_old_servers() {
     assert_eq!(first.len(), 1);
 
     // The worker runs on this thread here, so it reads this table.
-    crate::lsp::languages::reload_with_user_sources(&[
-        "id = \"snake\"\nname = \"Snake\"\napi_version = 1\n\n[[languages]]\nid = \"snake\"\nextensions = [\"py\"]\n",
-    ]);
+    crate::lsp::languages::reload_with_user_sources(
+        &[
+            "id = \"snake\"\nname = \"Snake\"\napi_version = 1\n\n[[languages]]\nid = \"snake\"\nextensions = [\"py\"]\n",
+        ],
+        &std::collections::BTreeSet::new(),
+    );
     let registry = same(&state);
     handle.block_on(state.replace_registry(registry));
     assert!(!state.docs.contains_key(&py), "off python's servers");

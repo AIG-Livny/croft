@@ -60,7 +60,7 @@ impl LspManager {
         user_sources: &[&str],
         disabled: &std::collections::BTreeSet<String>,
     ) -> Vec<&'static str> {
-        crate::lsp::languages::reload_with_user_sources(user_sources);
+        crate::lsp::languages::reload_with_user_sources(user_sources, disabled);
         let registry = ServerRegistry::with_user_extensions_filtered(user_sources, disabled);
         let registered = registered_servers_of(&registry);
         if registered == self.registered_servers {

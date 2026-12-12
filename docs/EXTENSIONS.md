@@ -62,6 +62,12 @@ An extension is an `extension.toml` manifest, data only (see
   case: adding it from the signed index writes a manifest, and
   `App::is_extension_enabled("codeql")` then shows a side bar that was compiled
   in all along.
+* **A language extension is data plus a grammar the binary already carries.** Its
+  `[[languages]]` block feeds the language table, and while the extension is
+  installed and enabled it claims its file types: `lang-tscript` takes `.ts` to
+  tscript, the language the Astra test suites are written in. Switch it off or
+  uninstall it and `.ts` is TypeScript again — the table rebuild of #1842 runs on
+  add, remove and toggle, so the editor follows without a relaunch.
 * **The bundled ones** (`assets/extensions/`) are baked in and toggled.
 
 ## What an extension becomes

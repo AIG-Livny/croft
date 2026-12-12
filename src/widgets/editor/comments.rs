@@ -460,7 +460,10 @@ pub(super) fn line_comment_token(lang: Option<LangKind>) -> Option<&'static str>
         | Some(LangKind::Bash)
         | Some(LangKind::Ruby)
         | Some(LangKind::Make)
-        | Some(LangKind::Dockerfile) => Some("#"),
+        | Some(LangKind::Dockerfile)
+        // tscript's lexer reads '#' to end of line, at the start of a line;
+        // inside a quoted group or string it is literal text.
+        | Some(LangKind::Tscript) => Some("#"),
         Some(LangKind::Java) | Some(LangKind::CSharp) => Some("//"),
         Some(LangKind::Lua) | Some(LangKind::Sql) => Some("--"),
         // JSONC, which croft's and VS Code's own settings files are: VS

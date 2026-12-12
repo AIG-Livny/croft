@@ -70,6 +70,7 @@ pub const CATALOG_MANIFESTS: &[&str] = &[
     include_str!("../../assets/catalog/mcp-time/extension.toml"),
     include_str!("../../assets/catalog/mcp-markitdown/extension.toml"),
     include_str!("../../assets/catalog/csvlens/extension.toml"),
+    include_str!("../../assets/catalog/lang-tscript/extension.toml"),
 ];
 
 /// A parsed `extension.toml`. Only the fields phase B1 consumes are modelled;

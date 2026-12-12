@@ -1350,6 +1350,234 @@ fn a_makefile_variable_completes_from_its_definition() {
     assert_eq!(app.editor.lines[4], "\techo $(BUILD_DIRECTORY");
 }
 
+/// A `.ts` buffer whose language is tscript, which is what the lang-tscript
+/// extension makes of every `.ts` while it is installed (its claim is
+/// `highlight`'s test; an LSP manager rebuilds the language table from disk,
+/// so a completion test names the buffer's language instead of that). The
+/// caret ends up at the end of the last line, typing a call.
+fn tscript_app(text: &str) -> (tempfile::TempDir, App) {
+    let (tmp, mut app) = word_completion_app(&[("search_paxes.ts", text)]);
+    app.editor
+        .set_language(Some(crate::highlight::LangKind::Tscript));
+    (tmp, app)
+}
+
+fn popup_selected(app: &App) -> Option<crate::lsp::CompletionItem> {
+    app.completion
+        .popup
+        .as_ref()
+        .and_then(|p| p.selected_item().cloned())
+}
+
+/// tscript has no language server, so the macros its buffer declares are the
+/// only thing that can say `$(flt_task_log)` exists at all.
+#[test]
+fn ctrl_space_in_a_tscript_buffer_completes_the_macros_it_declares() {
+    let (_tmp, mut app) = tscript_app(
+        "$(defmacro flt_task_log tlg_type mode=regex\n{\n>>  mode=$(mode)\n})\n\n$(flt",
+    );
+    app.trigger_completion();
+    assert_eq!(popup_labels(&app)[0], "flt_task_log");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.editor.lines[5], "$(flt_task_log tlg_type= mode=regex)",
+        "the parameters go in as the call's arguments, its default and all"
+    );
+    assert_eq!(app.editor.cursor_col, 24, "the caret is in `tlg_type`'s");
+    assert!(
+        app.editor.snippet_active(),
+        "Tab moves on to `mode`, whose default is selected"
+    );
+}
+
+/// The same file and the same caret in the two languages `.ts` moves between:
+/// a macro template belongs to the one that has macros, and the other keeps
+/// the word list, which happens to hold these very letters.
+#[test]
+fn tscript_completion_follows_the_language_the_extension_took() {
+    let src = "USER_STATE save_pax\n\n$(defmacro save_pax pax_id)\nsave";
+    let (_tmp, mut app) = tscript_app(src);
+    app.editor
+        .set_language(Some(crate::highlight::LangKind::TypeScript));
+    app.trigger_completion();
+    assert!(
+        popup_selected(&app).is_some_and(|i| !i.is_snippet),
+        "the words of the file, and nothing to fill in"
+    );
+    let (_tmp, mut app) = tscript_app(src);
+    app.trigger_completion();
+    assert_eq!(
+        popup_selected(&app)
+            .filter(|i| i.is_snippet)
+            .map(|i| i.insert_text),
+        Some(Some(String::from("$(save_pax pax_id=$1)"))),
+        "nothing opened a call here, so the item brings both parentheses"
+    );
+}
+
+/// The macros are not word suggestions: they answer with the word list
+/// switched off too, which is the only reason a file with no server can.
+#[test]
+fn tscript_macros_answer_with_the_word_list_switched_off() {
+    let (_tmp, mut app) = tscript_app("$(defmacro USER_ROLE\n)\n$(user");
+    app.word_suggestions = crate::word_suggest::WordSuggestions::Off;
+    app.trigger_completion();
+    assert_eq!(popup_labels(&app), ["USER_ROLE"]);
+    let item = popup_selected(&app).expect("the macro is offered");
+    assert_eq!(
+        item.insert_text.as_deref(),
+        Some("USER_ROLE)"),
+        "the `$(` the user typed opens it, so the item closes it"
+    );
+}
+
+/// Parameter hints for a macro call, read off the declaration that makes it:
+/// there is no server to ask, and this language separates a call's arguments
+/// by whitespace, so the space after an argument is what advances the hint.
+#[test]
+fn typing_an_argument_in_tscript_hints_the_parameters_of_the_macro() {
+    let (_tmp, mut app) = tscript_app("$(defmacro flt_task_log tlg_type mode=regex\n{\n})\n\n");
+    type_keys(&mut app, "$(flt_task_log pax ");
+    let popup = app.signature_help_popup.as_ref().expect("the space asked");
+    let sig = &popup.signatures[popup.active_signature];
+    assert_eq!(sig.label, "flt_task_log(tlg_type, mode=regex)");
+    let bolded = sig.active_param.map(|(start, end)| {
+        sig.label
+            .chars()
+            .skip(start)
+            .take(end - start)
+            .collect::<String>()
+    });
+    assert_eq!(
+        bolded.as_deref(),
+        Some("mode=regex"),
+        "the second argument is being typed, and its default shows what it takes"
+    );
+    type_keys(&mut app, "regex)");
+    app.refresh_signature_help_if_moved();
+    assert!(
+        app.signature_help_popup.is_none(),
+        "closing the call closes the hint"
+    );
+}
+
+/// Inside a call the list is the arguments, not the file's vocabulary: the
+/// space that opens a new argument asks, the letters typed narrow the
+/// arguments, and accepting writes the argument with the macro's own default
+/// as a stop the caret is already in.
+#[test]
+fn typing_a_space_in_a_tscript_call_offers_the_arguments_it_still_needs() {
+    let (_tmp, mut app) = tscript_app("$(defmacro flt_task_log tlg_type mode=regex\n)\n\n");
+    type_keys(&mut app, "$(flt_task_log ");
+    assert_eq!(due_ask(&app), Some(CompletionTrigger::Invoked));
+    app.send_due_completion_ask();
+    assert_eq!(popup_labels(&app), ["tlg_type", "mode"]);
+
+    type_keys(&mut app, "mo");
+    assert_eq!(
+        popup_labels(&app),
+        ["mode"],
+        "the letters typed filter the arguments"
+    );
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.editor.lines[2], "$(flt_task_log mode=regex)",
+        "the argument arrives with the default the macro declares"
+    );
+    assert!(
+        app.editor.snippet_active(),
+        "the default is selected, so typing replaces it rather than appending"
+    );
+}
+
+/// The argument list knows where it has nothing to say: a built-in's arguments
+/// are in no file here, and a `{...}` group is not a call. Where it has
+/// something to say it says it even after a value.
+#[test]
+fn an_argument_list_is_not_offered_where_no_argument_is_being_chosen() {
+    for typed in ["$(set ", "$(flt_task_log { "] {
+        let (_tmp, mut app) = tscript_app("$(defmacro flt_task_log tlg_type mode=regex\n)\n\n");
+        type_keys(&mut app, typed);
+        // The `$(` these cases begin with asks for the macro list; that ask is
+        // another test's subject. Hand it over, then ask about the space.
+        app.send_due_completion_ask();
+        type_keys(&mut app, " ");
+        assert_eq!(
+            due_ask(&app),
+            None,
+            "typing a space after {typed:?} asks nothing"
+        );
+    }
+
+    // And where it has something to say, it says it: a named argument's value
+    // ending does not make the parameters after it supplied.
+    let (_tmp, mut app) = tscript_app("$(defmacro flt_task_log tlg_type mode=regex\n)\n\n");
+    type_keys(&mut app, "$(flt_task_log mode=re");
+    app.send_due_completion_ask();
+    type_keys(&mut app, " ");
+    assert_eq!(due_ask(&app), Some(CompletionTrigger::Invoked));
+    app.send_due_completion_ask();
+    assert_eq!(
+        popup_labels(&app),
+        ["tlg_type"],
+        "the value ended, and `tlg_type` is still missing"
+    );
+}
+/// A suite's calls are written against the macro library it `include`s, not
+/// only against the declarations in the file that happens to be open: the
+/// library is read off disk for the ask, and its macro completes as the call it
+/// stands for, with its parameters in the template.
+#[test]
+fn macros_of_an_included_library_answer_in_tscript() {
+    let (tmp, mut app) = tscript_app("include(ts/lib.ts)\n\n$(flt");
+    let lib = tmp.path().join("ts/lib.ts");
+    std::fs::create_dir_all(lib.parent().expect("a directory")).expect("mkdir");
+    std::fs::write(&lib, "$(defmacro flt_task_log tlg_type mode=regex\n{\n})\n").expect("write");
+    app.trigger_completion();
+    assert_eq!(
+        popup_labels(&app),
+        ["flt_task_log"],
+        "declared in the library, not in the buffer"
+    );
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.editor.lines[2], "$(flt_task_log tlg_type= mode=regex)",
+        "the library's parameters are the template's tab stops"
+    );
+}
+/// The position tscript's list belongs to: the caret right after a `$(`, with
+/// no name typed toward it yet. Nothing else can open it by typing there —
+/// tscript has no server to list a trigger character, and `(` is not one for
+/// the language itself, since `mode=regex` makes an argument of what follows.
+#[test]
+fn typing_a_call_open_in_tscript_opens_the_macros_of_its_file() {
+    let (_tmp, mut app) = tscript_app("$(defmacro USER_ROLE pax_id\n)\n\n");
+    type_keys(&mut app, "$(");
+    assert_eq!(due_ask(&app), Some(CompletionTrigger::Invoked));
+    app.send_due_completion_ask();
+    assert_eq!(popup_labels(&app), ["USER_ROLE"]);
+}
+
+/// The position is the whole trigger, so the three near-misses ask nothing:
+/// the `(` that opens an argument, a `#` note, and a language with no macros
+/// of its own to offer.
+#[test]
+fn no_other_typed_paren_opens_completion_in_tscript() {
+    let (_tmp, mut app) = tscript_app("$(defmacro USER_ROLE pax_id\n)\n\n$(USER_STATE ");
+    type_keys(&mut app, "(");
+    assert_eq!(due_ask(&app), None, "a `(` after a name opens an argument");
+
+    let (_tmp, mut app) = tscript_app("$(defmacro USER_ROLE)\n$(set x 1)\n# then call it with ");
+    type_keys(&mut app, "$(");
+    assert_eq!(due_ask(&app), None, "a `#` note is not a call");
+
+    let (_tmp, mut app) = word_completion_app(&[("notes.txt", "run ")]);
+    type_keys(&mut app, "$(");
+    assert_eq!(due_ask(&app), None, "a file this source does not speak for");
+}
 #[test]
 fn word_suggestions_draw_on_the_open_documents_the_setting_names() {
     use crate::word_suggest::WordSuggestions;

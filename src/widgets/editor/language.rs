@@ -326,6 +326,7 @@ pub fn language_scope_id(lang: Option<LangKind>) -> &'static str {
         Some(LangKind::Dockerfile) => "dockerfile",
         Some(LangKind::Vue) => "vue",
         Some(LangKind::Svelte) => "svelte",
+        Some(LangKind::Tscript) => "tscript",
     }
 }
 
@@ -358,4 +359,5 @@ pub const SELECTABLE_LANGUAGES: &[LangKind] = &[
     LangKind::Dockerfile,
     LangKind::Vue,
     LangKind::Svelte,
+    LangKind::Tscript,
 ];

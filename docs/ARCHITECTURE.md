@@ -655,6 +655,23 @@ A tree-sitter highlighted editor with a full write path, mouse-drag selection, n
 
 **Highlighting off the keystroke path (#850).** tree-sitter-highlight parses the whole buffer from scratch on every call, tens to hundreds of milliseconds on a large file, and that pass used to run inside every edit. `recompute_highlights` now carries the current spans and bracket colours through the edit at once, then hands the text to a worker thread (`run_highlight_pass`, which also runs the bracket scan against the grammar's string and comment ranges). `carry_highlights` diffs the buffer against the text the spans describe: lines the edit left alone keep theirs, and in the edited stretch the text before and after the change keeps its colours, a span the change falls inside stretches over it, and new text stays uncoloured until the pass lands. Every carried offset stays inside its line and on a char boundary. An edit waits for its pass only when the last pass fit `HIGHLIGHT_INLINE_BUDGET` (8 ms), so a small file still colours each keystroke in the same frame and a large one never makes it wait. A pass that does not fit lands on a later tick through `App::poll_highlights`, which polls every tab in every group, and bumps `highlight_generation`, which the minimap's bake is keyed on. One pass runs per buffer at a time. Edits made while it runs are carried, and when it lands a single follow-up pass picks them all up, so a burst of typing costs a pass or two rather than one per key. A pass is dropped when the buffer changed language or the theme changed after it started. `Editor::historical` waits for the whole pass, since it is built off the UI thread and no tick polls a scrubber view. Reusing the parse tree between passes is the rest of #850.
 
+**A language an extension claims.** `LangKind` is the closed set of grammars this
+binary carries, and `lang_for_path` picks one from `files_associations`, then the
+file's name, then its extension. An extension the user installed can retarget a
+file type ahead of those tables: `lsp::languages::user_claim_for_path` reads the
+same table the LSP side rebuilds on add, remove and toggle (#1842), now filtered
+by the disable set, and its answer wins when it names a language this binary has
+a grammar for. That is how `lang-tscript` takes `.ts` from TypeScript while it is
+on and hands `.ts` back when it is off or uninstalled — no relaunch, and no
+change for anyone who never adds it. The language is **tscript**, the
+line-oriented format the Astra test suites are written in (GNU m4 expands it,
+`tscriptc` parses it and expands `$(defmacro …)`, and a three-opcode string stack
+VM runs it); it shares TypeScript's extension and nothing else, so the two only
+ever disagree about `.ts`. Its grammar is vendored at
+`vendor/tree-sitter-tscript` and packed by `build_ts_pack.rs` like every other
+grammar, and its files are legacy-encoded, so the fork's CP866 path is what reads
+them.
+
 **Code folding.** Folding is indentation-based. `fold_range` drives a gutter chevron. `is_line_hidden` binary-searches `hidden_ranges`, the merged spans rebuilt on every write to `folded` — it runs per rendered row per frame, so deriving it from the fold set there made Fold All on a large file cost millions of iterations a frame. The render's row builder skips hidden lines, and cursor movement steps OVER a collapsed block. `reveal_cursor_fold` guarantees the caret is never left on a hidden line: it runs from `pin_on_edit` so no edit lands on one, and again at the top of the render, where every direct `cursor_row` setter converges (Go to Definition, search, Ctrl+G, a restored session) and where a caret with no painted row would otherwise leave nothing drawn at all. `open` drops fold state — line numbers into the old file — only when the incoming path DIFFERS, since `open` is also the same-path reload behind every FS-sync sweep, and dropping it there popped the user's blocks open whenever anything rewrote the file.
 
 **Debugger inline values.** This is VS Code's `debug.inlineValues: auto`. On `InspectionUpdated` the app feeds `inline_locals` — the Locals-named scopes' already-fetched variables, with the first scope as fallback — into `set_inline_values_from_locals`. That annotates each line from the enclosing fold header down to the stop that mentions a local as a whole identifier (`identifier_tokens`) with a capped, middle-elided `name = value` trailer. It is painted like the blame trailer, which yields to it on the cursor line, and cleared wherever the stop arrow clears. Palette "Debug: Toggle Inline Values" and Settings control it, persisted as `disable_inline_values`.

@@ -184,8 +184,9 @@ impl HunkPeek {
     }
 
     /// Cells a body row spends before its text: the two number columns, a
-    /// space each side, and the `+`/`-` sign.
-    fn gutter_cells(numw: u16) -> usize {
+    /// space each side, and the `+`/`-` sign. Shared with the commit patch
+    /// view, which paints the same rows.
+    pub(crate) fn gutter_cells(numw: u16) -> usize {
         usize::from(numw) * 2 + 3
     }
 
@@ -323,8 +324,9 @@ fn paint_number(buf: &mut Buffer, x: u16, y: u16, width: u16, right: Option<usiz
 /// characters on the brighter fill. Cells are counted in display columns, so
 /// a wide character before a change does not shift the mark. A change
 /// clipped off the right edge leaves a `›` in its own fill rather than
-/// vanishing.
-fn paint_row(
+/// vanishing. The commit patch view paints its body rows through this, so
+/// the two reads are one read.
+pub(crate) fn paint_row(
     buf: &mut Buffer,
     area: Rect,
     ry: u16,

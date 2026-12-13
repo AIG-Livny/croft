@@ -3851,10 +3851,26 @@ fn clicking_a_commit_graph_row_opens_the_commit_patch_tab() {
         Some(Path::new(&format!("commit {short}"))),
         "the active tab must be the clicked commit's patch"
     );
-    let body = app.editor.lines.join("\n");
+    let view = app
+        .editor
+        .commit_patch
+        .as_ref()
+        .unwrap_or_else(|| panic!("the rendered patch view did not open: {}", app.status));
     assert!(
-        body.contains("first commit") && body.contains("diff --git"),
-        "the patch tab must carry the commit message and its diff"
+        view.header.join("\n").contains("first commit"),
+        "the patch tab must carry the commit message; header: {:?}",
+        view.header
+    );
+    assert_eq!(view.files.len(), 1, "the commit touched one file");
+    assert_eq!(
+        view.files[0].path, "a.txt",
+        "the file is named, not quoted at us"
+    );
+    assert_eq!(view.files[0].added, 1, "its counts come off the hunks");
+    assert!(
+        view.rows
+            .contains(&crate::widgets::commit_patch::PatchRow::Rule),
+        "the file sits under a rule"
     );
 }
 
@@ -7108,11 +7124,12 @@ fn a_deleted_cp866_file_opens_its_deletion_view_in_cp866() {
         "no replacement characters survived: {rows:?}"
     );
 }
-/// Clicking a commit in COMMITS opens `git show`'s whole patch as text — the
-/// tig / lazygit idiom. That patch quotes the touched files' own bytes, so
-/// reading it in one encoding painted every Cyrillic line of a CP866 file with
-/// replacement characters, and put the file's name through the same grinder.
-/// It was the last commit view still reading patches its own way.
+/// Clicking a commit in COMMITS opens its changes rendered — the tig /
+/// lazygit idiom in the hunk peek's colours. The patch behind the view still
+/// quotes the touched files' own bytes, so reading it in one encoding painted
+/// every Cyrillic line of a CP866 file with replacement characters, and put
+/// the file's name through the same grinder. It was the last commit view
+/// still reading patches its own way; the rendered rows must read decoded.
 #[test]
 fn a_commit_patch_of_a_cp866_file_reads_in_cp866() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7141,15 +7158,107 @@ fn a_commit_patch_of_a_cp866_file_reads_in_cp866() {
                 .is_some_and(|p| p.to_string_lossy().starts_with("commit "))
         },
     );
-    let text = app.editor.lines.join("\n");
+    let view = app
+        .editor
+        .commit_patch
+        .as_ref()
+        .unwrap_or_else(|| panic!("the rendered patch view did not open: {}", app.status));
+    let body = view
+        .files
+        .iter()
+        .flat_map(|f| f.body.iter())
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let menu = view
+        .files
+        .iter()
+        .find(|f| f.path == "menu.rc")
+        .unwrap_or_else(|| {
+            panic!(
+                "the CP866 file is not named in the view: {:?}",
+                view.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+            )
+        });
     assert!(
-        text.contains("+Город;Москва"),
-        "the patch's added line, decoded: {text}"
+        menu.body
+            .iter()
+            .any(|l| l.kind == crate::widgets::hunk_peek::HunkLine::Added
+                && l.text.contains("Город;Москва")),
+        "the patch's added line, decoded: {body}"
     );
-    assert!(text.contains("diff --git"), "still git's own patch: {text}");
     assert!(
-        !text.contains('\u{fffd}'),
-        "no replacement characters survived: {text}"
+        !body.contains('\u{fffd}') && !view.header.join("\n").contains('\u{fffd}'),
+        "no replacement characters survived: {body}"
+    );
+}
+
+/// The COMMITS click-through renders the whole commit like the hunk peek
+/// reads one hunk: every file named over a rule that separates it from the
+/// last, hunks wearing both sides' line numbers, counts on the name line.
+#[test]
+fn the_commit_patch_names_each_file_over_its_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    std::fs::write(root.join("one.txt"), "alpha\nbeta\n").unwrap();
+    std::fs::write(root.join("two.txt"), "x\n").unwrap();
+    git_ok(root, &["add", "-A"]);
+    git_ok(root, &["commit", "-qm", "two files"]);
+    std::fs::write(root.join("one.txt"), "alpha\nBETA\ngamma\n").unwrap();
+    std::fs::write(root.join("two.txt"), "x\ny\n").unwrap();
+    git_ok(root, &["add", "-A"]);
+    git_ok(root, &["commit", "-qm", "edits both"]);
+    let hash = git_stdout(root, &["rev-parse", "HEAD"]);
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.open_commit_patch(&hash, "abc1234");
+    crate::test_budget::await_spawned(
+        std::time::Duration::from_secs(10),
+        "the commit's patch to open",
+        || {
+            app.drain_git_view();
+            app.editor.commit_patch.is_some()
+        },
+    );
+    let view = app
+        .editor
+        .commit_patch
+        .as_ref()
+        .unwrap_or_else(|| panic!("the rendered patch view did not open: {}", app.status));
+    assert_eq!(view.files.len(), 2, "both touched files are in the view");
+    assert_eq!(view.files[0].path, "one.txt");
+    assert_eq!(view.files[1].path, "two.txt");
+    use crate::widgets::commit_patch::PatchRow;
+    let marks: Vec<PatchRow> = view
+        .rows
+        .iter()
+        .copied()
+        .filter(|r| matches!(r, PatchRow::FileName(_) | PatchRow::Rule))
+        .collect();
+    assert_eq!(
+        marks,
+        vec![
+            PatchRow::FileName(0),
+            PatchRow::Rule,
+            PatchRow::FileName(1),
+            PatchRow::Rule
+        ],
+        "each file's name sits over its rule, in file order"
+    );
+    let one = &view.files[0];
+    assert_eq!(
+        (one.added, one.removed),
+        (2, 1),
+        "the name line's counts come off the hunks"
+    );
+    let removed = one
+        .body
+        .iter()
+        .find(|l| l.kind == crate::widgets::hunk_peek::HunkLine::Removed)
+        .expect("the removed row");
+    assert_eq!(
+        (removed.old, removed.new, removed.text.as_str()),
+        (Some(1), None, "beta")
     );
 }
 

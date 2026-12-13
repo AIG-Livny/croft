@@ -1111,6 +1111,11 @@ pub struct Editor {
     /// A pull request under review (#365): its files, checks and viewed
     /// marks. Read-only; the tab has no file behind it.
     pub pr_review: Option<crate::widgets::pr_review::PrReviewView>,
+    /// A commit's patch rendered like the hunk peek: the COMMITS graph's
+    /// click-through. Read-only; the tab has no file behind it, and the
+    /// rows carry their own line numbers, so the text path's gutter is
+    /// not drawn for it.
+    pub commit_patch: Option<crate::widgets::commit_patch::CommitPatchView>,
     /// A fleet run's results as tiles (#363).
     pub fleet: Option<crate::widgets::fleet::FleetView>,
     /// SARIF results viewer (#577): every result of a `.sarif` log, grouped
@@ -1388,6 +1393,7 @@ impl Editor {
             log_reload_top: None,
             archive: None,
             pr_review: None,
+            commit_patch: None,
             fleet: None,
             sarif: None,
             merge: None,

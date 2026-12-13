@@ -5,6 +5,7 @@ pub mod captures;
 pub mod codeql;
 pub mod command_palette;
 pub mod commit_graph;
+pub mod commit_patch;
 pub mod completion_popup;
 pub mod confirm_frame;
 pub mod connect_dialog;

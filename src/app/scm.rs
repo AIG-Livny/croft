@@ -1652,8 +1652,12 @@ impl App {
         });
     }
 
-    /// Open a commit's full patch (header, message, diffstat, diff) in a
-    /// read-only scratch tab — the graph's click-through, tig's enter key.
+    /// Open a commit's changes in a rendered patch tab — the graph's
+    /// click-through, tig's enter key. The hunks wear the hunk peek's line
+    /// numbers, signs and colour bands; each file is named over a rule that
+    /// separates it from the last; the commit block (hash, author, date,
+    /// message) stays on top. The diffstat `git show` prints is dropped —
+    /// the name lines carry their own `+N −M`.
     pub(super) fn open_commit_patch(&mut self, hash: &str, short_hash: &str) {
         let root = self.scm_root();
         let hash = hash.to_string();
@@ -1669,19 +1673,42 @@ impl App {
                     // Source Control shows when that root is a folder in a repo.
                     let top = crate::git::repo_toplevel(&root).unwrap_or_else(|| root.clone());
                     let text = decoded_patch(&top, &raw, |p| app.diff_text_encoding(p));
-                    let label = format!("commit {short_hash}");
-                    match app.editor.open_text_buffer(Path::new(&label), &text) {
-                        Ok(()) => {
-                            app.focus_pane(Pane::Editor);
-                            app.sync_open_file_poll_mtime();
-                            app.status = format!("Opened commit {short_hash}");
-                        }
-                        Err(e) => app.status = format!("Open commit failed: {e}"),
-                    }
+                    let view =
+                        crate::widgets::commit_patch::CommitPatchView::parse(&short_hash, &text);
+                    app.editor.open_commit_patch(view);
+                    app.focus_pane(Pane::Editor);
+                    app.sync_open_file_poll_mtime();
+                    app.status = format!("Opened commit {short_hash}");
                 }
                 Err(e) => app.status = format!("Show commit failed: {e}"),
             })
         });
+    }
+
+    /// Keys on an open commit patch tab: line-by-line scroll (`j`/`k`, the
+    /// arrows), page jumps, Home/End, and `q`/Esc closing the tab. The view
+    /// owns no text, so every other key is swallowed; the wheel reaches the
+    /// same `scroll_by` through the mouse handler.
+    pub(super) fn handle_commit_patch_key(&mut self, key: KeyEvent) {
+        let page = (self.editor.last_inner.height as usize)
+            .saturating_sub(1)
+            .max(1) as isize;
+        let Some(view) = self.editor.commit_patch.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => view.scroll_by(1),
+            KeyCode::Up | KeyCode::Char('k') => view.scroll_by(-1),
+            KeyCode::PageDown | KeyCode::Char(' ') => view.scroll_by(page),
+            KeyCode::PageUp => view.scroll_by(-page),
+            KeyCode::Home => view.scroll_to(0),
+            KeyCode::End => view.scroll_to(usize::MAX),
+            _ => {}
+        }
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+            self.editor.close_active();
+            self.status = String::from("Closed the commit patch");
+        }
     }
 
     /// Open the change at `entry_idx` in the editor pane: a side-by-side

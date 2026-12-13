@@ -953,6 +953,10 @@ impl App {
             self.handle_pr_review_key(key);
             return;
         }
+        if self.editor.commit_patch.is_some() {
+            self.handle_commit_patch_key(key);
+            return;
+        }
         if self.editor.fleet.is_some() {
             self.handle_fleet_key(key);
             return;

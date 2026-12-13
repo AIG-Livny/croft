@@ -3763,6 +3763,8 @@ impl App {
                     } else if let Some(view) = self.editor.hex.as_mut() {
                         let rows = (view.layout.data_rows as usize).max(1);
                         view.scroll_by(3, rows);
+                    } else if let Some(view) = self.editor.commit_patch.as_mut() {
+                        view.scroll_by(3);
                     } else {
                         self.editor.scroll_down(3);
                     }
@@ -3839,6 +3841,8 @@ impl App {
                     } else if let Some(view) = self.editor.hex.as_mut() {
                         let rows = (view.layout.data_rows as usize).max(1);
                         view.scroll_by(-3, rows);
+                    } else if let Some(view) = self.editor.commit_patch.as_mut() {
+                        view.scroll_by(-3);
                     } else {
                         self.editor.scroll_up(3);
                     }

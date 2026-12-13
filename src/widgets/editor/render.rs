@@ -673,6 +673,10 @@ impl Widget for &mut Editor {
             crate::widgets::pr_review::render(view, inner, buf, cbg, self.theme);
             return;
         }
+        if let Some(view) = self.commit_patch.as_mut() {
+            crate::widgets::commit_patch::render(view, inner, buf, cbg, self.theme);
+            return;
+        }
         if let Some(view) = self.fleet.as_mut() {
             crate::widgets::fleet::render(view, inner, buf, cbg, self.theme);
             return;

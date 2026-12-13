@@ -1175,6 +1175,7 @@ impl Editor {
         self.archive = None;
         self.markdown_preview = None;
         self.pr_review = None;
+        self.commit_patch = None;
         self.fleet = None;
         self.sarif = None;
         // A page or links landing after the tab moved on are not its.
@@ -1243,6 +1244,7 @@ impl Editor {
             ("archive", self.archive.is_some()),
             ("markdown preview", self.markdown_preview.is_some()),
             ("PR review", self.pr_review.is_some()),
+            ("commit patch", self.commit_patch.is_some()),
             ("fleet", self.fleet.is_some()),
             ("SARIF", self.sarif.is_some()),
         ]
@@ -1653,6 +1655,7 @@ impl Editor {
             || self.hex.is_some()
             || self.archive.is_some()
             || self.pr_review.is_some()
+            || self.commit_patch.is_some()
             || self.fleet.is_some()
             || self.sarif.is_some()
             // A rendered log's text side is an empty stub, so a save would

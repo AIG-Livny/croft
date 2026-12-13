@@ -5,7 +5,10 @@
 //! but for a whole commit at once. Every touched file gets a name line with
 //! its `+N −M` counts and a rule under it; the rules are what separate the
 //! files. The commit's own block (hash, author, date, message) sits on top
-//! and scrolls away with the rest.
+//! and scrolls away with the rest. While scrolling a long commit the current
+//! file's name line stays pinned on the view's top row — VS Code's sticky
+//! scroll — and re-pins to the other name the moment a file boundary is
+//! crossed, in either direction.
 //!
 //! The view is built once from `git show --stat --patch` output whose file
 //! sections were already decoded in each file's own encoding (see
@@ -170,6 +173,21 @@ impl CommitPatchView {
             .max()
             .unwrap_or(0);
         (tallest.to_string().len() as u16).max(MIN_NUMBER_WIDTH)
+    }
+
+    /// The file whose name line the top row of the view should pin: the last
+    /// `PatchRow::FileName` at or above the first visible row. None while
+    /// the head of the view still sits in the commit block. It reads the
+    /// same in both directions: crossing a file's boundary scrolling down
+    /// or back up re-pins the other name at once.
+    pub fn sticky_row(&self) -> Option<usize> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let top = self.scroll.min(self.rows.len() - 1);
+        self.rows[..=top]
+            .iter()
+            .rposition(|r| matches!(r, PatchRow::FileName(_)))
     }
 
     /// Rows the `area` shows at once.
@@ -508,45 +526,7 @@ pub fn render(
             }
             PatchRow::Blank => {}
             PatchRow::FileName(fi) => {
-                if let Some(f) = view.files.get(fi) {
-                    let plus = format!("+{}", f.added);
-                    let minus = format!("\u{2212}{}", f.removed);
-                    let counts_w = UnicodeWidthStr::width(plus.as_str())
-                        + UnicodeWidthStr::width(minus.as_str())
-                        + 2;
-                    let room = w.saturating_sub(counts_w).max(4);
-                    let name = clip_cells(&f.path, room);
-                    buf.set_stringn(
-                        area.x,
-                        y,
-                        &name,
-                        room,
-                        Style::default()
-                            .fg(theme.ui(Color::White))
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                    let mut x = area
-                        .x
-                        .saturating_add(UnicodeWidthStr::width(name.as_str()) as u16);
-                    buf.set_stringn(x, y, " ", 1, ink);
-                    x = x.saturating_add(1);
-                    buf.set_stringn(
-                        x,
-                        y,
-                        &plus,
-                        w.saturating_sub(usize::from(x.saturating_sub(area.x))),
-                        Style::default().fg(Color::Rgb(0x5d, 0xbb, 0x85)).bg(bg),
-                    );
-                    x = x.saturating_add(UnicodeWidthStr::width(plus.as_str()) as u16 + 1);
-                    buf.set_stringn(
-                        x,
-                        y,
-                        &minus,
-                        w.saturating_sub(usize::from(x.saturating_sub(area.x))),
-                        Style::default().fg(Color::Rgb(0xf1, 0x4c, 0x4c)).bg(bg),
-                    );
-                }
+                paint_name(view, fi, area, y, buf, bg, theme);
             }
             PatchRow::Rule => {
                 let rule = "\u{2500}".repeat(w);
@@ -566,6 +546,76 @@ pub fn render(
         y += 1;
         i += 1;
     }
+    // The sticky name: the pinned line sits on the view's top row and the
+    // text scrolls under it, VS Code's sticky scroll. When the real name
+    // line reaches the top row the two are one line, painted once; crossing
+    // a file's boundary in either direction re-pins the other name.
+    if let Some(i) = view.sticky_row()
+        && let PatchRow::FileName(fi) = view.rows[i]
+    {
+        // The pinned line takes the whole top row: whatever body row had
+        // painted there (and its band) is cleared first, so no tail of it
+        // shows out past the name and its counts.
+        for x in area.x..area.x + area.width {
+            buf[(x, area.y)].set_style(base).set_symbol(" ");
+        }
+        paint_name(view, fi, area, area.y, buf, bg, theme);
+    }
+}
+
+/// Paint a file's name line — the bold path and its `+N −M` counts — at
+/// `y`. The body draws it in flow and the sticky overlay paints it again
+/// on the top row, so the pinned line and the real one are one paint.
+fn paint_name(
+    view: &CommitPatchView,
+    fi: usize,
+    area: Rect,
+    y: u16,
+    buf: &mut Buffer,
+    bg: Color,
+    theme: crate::theme::Theme,
+) {
+    let Some(f) = view.files.get(fi) else {
+        return;
+    };
+    let w = usize::from(area.width);
+    let ink = Style::default().fg(theme.ui(Color::Gray)).bg(bg);
+    let plus = format!("+{}", f.added);
+    let minus = format!("\u{2212}{}", f.removed);
+    let counts_w =
+        UnicodeWidthStr::width(plus.as_str()) + UnicodeWidthStr::width(minus.as_str()) + 2;
+    let room = w.saturating_sub(counts_w).max(4);
+    let name = clip_cells(&f.path, room);
+    buf.set_stringn(
+        area.x,
+        y,
+        &name,
+        room,
+        Style::default()
+            .fg(theme.ui(Color::White))
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    let mut x = area
+        .x
+        .saturating_add(UnicodeWidthStr::width(name.as_str()) as u16);
+    buf.set_stringn(x, y, " ", 1, ink);
+    x = x.saturating_add(1);
+    buf.set_stringn(
+        x,
+        y,
+        &plus,
+        w.saturating_sub(usize::from(x.saturating_sub(area.x))),
+        Style::default().fg(Color::Rgb(0x5d, 0xbb, 0x85)).bg(bg),
+    );
+    x = x.saturating_add(UnicodeWidthStr::width(plus.as_str()) as u16 + 1);
+    buf.set_stringn(
+        x,
+        y,
+        &minus,
+        w.saturating_sub(usize::from(x.saturating_sub(area.x))),
+        Style::default().fg(Color::Rgb(0xf1, 0x4c, 0x4c)).bg(bg),
+    );
 }
 
 #[cfg(test)]
@@ -848,6 +898,113 @@ mod tests {
         assert!(
             text.contains("+z"),
             "the new file's hunk reads too:\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_sticky_name_follows_file_boundaries_both_ways() {
+        let mut view = CommitPatchView::parse("5da4a0c", TWO_FILE_SHOW);
+        let mut pinned = |scroll: usize| {
+            view.scroll = scroll;
+            view.sticky_row().map(|i| match view.rows[i] {
+                PatchRow::FileName(fi) => view.files[fi].path.clone(),
+                _ => unreachable!("sticky_row only names FileName rows"),
+            })
+        };
+        assert_eq!(pinned(0), None, "the commit block pins nothing");
+        assert_eq!(
+            pinned(7),
+            None,
+            "the spacer before the first file pins nothing"
+        );
+        assert_eq!(
+            pinned(8).as_deref(),
+            Some("f"),
+            "the name pins the moment it reaches the top row"
+        );
+        assert_eq!(
+            pinned(13).as_deref(),
+            Some("f"),
+            "deep in f's hunks it stays pinned"
+        );
+        assert_eq!(
+            pinned(14).as_deref(),
+            Some("f"),
+            "across the spacer it is still f"
+        );
+        assert_eq!(
+            pinned(15).as_deref(),
+            Some("g"),
+            "crossing into g re-pins to g"
+        );
+        assert_eq!(
+            pinned(18).as_deref(),
+            Some("g"),
+            "and stays until the next boundary"
+        );
+        assert_eq!(
+            pinned(14).as_deref(),
+            Some("f"),
+            "scrolling back across the boundary re-pins to f at once"
+        );
+    }
+
+    #[test]
+    fn the_pinned_name_owns_the_top_row_while_text_scrolls_under_it() {
+        let mut view = CommitPatchView::parse("5da4a0c", TWO_FILE_SHOW);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 24,
+        };
+        let paint = |view: &mut CommitPatchView| {
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            render(
+                view,
+                area,
+                &mut buf,
+                ratatui::style::Color::Black,
+                crate::theme::Theme::default(),
+            );
+            (0..usize::from(area.height))
+                .map(|row| {
+                    (0..area.width)
+                        .map(|col| buf[(col, row as u16)].symbol().to_string())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        view.scroll = 10; // deep into f's hunks; f's name line is far above
+        let lines = paint(&mut view);
+        assert!(
+            lines[0].contains("f +1 \u{2212}1"),
+            "the pinned name owns the top row:\n{lines:?}"
+        );
+        assert!(
+            !lines[0].contains("keep"),
+            "the covered row does not show through"
+        );
+        assert!(
+            lines[1].contains("-old line"),
+            "the text scrolls under it:\n{lines:?}"
+        );
+        assert!(
+            lines[5].contains("g +1"),
+            "g's real name line arrives below as usual:\n{lines:?}"
+        );
+        // Back above the boundary: f pins again, and g's header is visible just below it.
+        view.scroll = 14;
+        let lines = paint(&mut view);
+        assert!(
+            lines[0].contains("f +1"),
+            "f pins again after crossing back:\n{lines:?}"
+        );
+        assert!(
+            lines[1].contains("g +1"),
+            "g's header sits under the pinned line:\n{lines:?}"
         );
     }
 }

@@ -1711,16 +1711,22 @@ impl App {
         }
     }
 
-    /// Open the change at `entry_idx` in the editor pane: a side-by-side
-    /// diff against HEAD for Modified / StagedModified entries (the
-    /// VS Code Source Control click behaviour), or a plain file open
-    /// for everything else where the working tree IS the only version
+    /// Press on the change row at `entry_idx` — a click or Enter. The
+    /// first press opens the row's default view: a side-by-side diff
+    /// against HEAD for Modified / StagedModified entries (the VS Code
+    /// Source Control click behaviour), or a plain file open for
+    /// everything else where the working tree IS the only version
     /// (Untracked, StagedAdded) or HEAD doesn't carry the file
-    /// (Deleted). Selection state on the panel updates so the user can
+    /// (Deleted). A repeat press on a modified row flips its two views:
+    /// from the diff to the file's own editable tab, from the file to
+    /// its diff, and once both tabs are open each press selects the
+    /// other tab. Selection state on the panel updates so the user can
     /// see which entry the editor is bound to.
     pub fn open_source_control_entry(&mut self, entry_idx: usize) {
         let root = self.scm_root();
-        self.open_source_control_entry_in(&root, entry_idx);
+        if !self.flip_source_control_views(&root, entry_idx) {
+            self.open_source_control_entry_in(&root, entry_idx);
+        }
     }
 
     /// [`Self::open_source_control_entry`] for the repository at
@@ -1796,61 +1802,10 @@ impl App {
                 }
             }
             ChangeKind::Modified | ChangeKind::StagedModified => {
-                // Both sides decoded the way the file's open tab decodes it,
-                // so a windows-1252 or UTF-16 file diffs too (#1242).
-                let enc = self.open_tab_encoding(&abs);
-                let texts =
-                    crate::git::read_bytes_at_head(scm_root, &entry.path).and_then(|head| {
-                        let working = std::fs::read(&abs).map_err(|e| e.to_string())?;
-                        let decode = |b: &[u8]| crate::widgets::editor::decode_blob(b, enc);
-                        decode(&head)
-                            .zip(decode(&working))
-                            .ok_or_else(|| format!("{} is not {}", entry.path, enc.name()))
-                    });
-                match texts {
-                    Ok((head_text, working_text)) => {
-                        let label = std::path::PathBuf::from(format!("{} (HEAD)", entry.path));
-                        // The working side is the open tab's unsaved text
-                        // when it has edits, in any split group.
-                        let unsaved = self.unsaved_text_in_any_group(&abs);
-                        match self.editor.open_head_diff_with_texts(
-                            label,
-                            &head_text,
-                            unsaved.as_deref().unwrap_or(&working_text),
-                            &abs,
-                            true,
-                            unsaved.is_some(),
-                        ) {
-                            Ok(()) => {
-                                self.tag_open_diff(
-                                    crate::widgets::diff::DiffSource::HeadVsWorking {
-                                        root: scm_root.to_path_buf(),
-                                        rel: entry.path.clone(),
-                                    },
-                                );
-                                if let Some(diff) = self.editor.diff.as_mut() {
-                                    diff.text_encoding = enc;
-                                }
-                                true
-                            }
-                            Err(e) => {
-                                self.status = format!("Diff failed: {e}");
-                                false
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let why = self.git_error_line("show HEAD", &e);
-                        self.status = format!("git show HEAD failed: {why}");
-                        // Fall back to plain open so the user still sees
-                        // something rather than nothing.
-                        if abs.is_file() {
-                            self.editor.open_pinned(&abs).is_ok()
-                        } else {
-                            false
-                        }
-                    }
-                }
+                // The fresh-open contract: a clean plain tab of the path
+                // is reused as the diff, so the palette and the first
+                // press never stack two views of one file.
+                self.open_scm_head_diff(scm_root, &entry.path, true)
             }
             ChangeKind::Deleted | ChangeKind::StagedDeleted => {
                 // No working-tree file to diff against — show the HEAD
@@ -1900,9 +1855,182 @@ impl App {
             }
         };
         if opened {
-            self.focus_pane(Pane::Editor);
-            self.sync_open_file_poll_mtime();
+            self.after_scm_view_opened();
         }
+    }
+
+    /// The tail every Source Control view-open shares: the editor takes
+    /// focus, and the file's poll mtime re-arms so an outside write is
+    /// caught while its view is on screen.
+    fn after_scm_view_opened(&mut self) {
+        self.focus_pane(Pane::Editor);
+        self.sync_open_file_poll_mtime();
+    }
+
+    /// The Source Control HEAD-vs-working-tree diff for `rel` in
+    /// `scm_root`: both sides read and decoded the way the file's open
+    /// tab decodes it, so a windows-1252 or UTF-16 file diffs too
+    /// (#1242); the working side taken from the open tab's unsaved text
+    /// when it has edits in any split group; the view tagged
+    /// `HeadVsWorking` so `refresh_open_diff_views` can rebuild it later.
+    /// `reuse_plain_tab` decides the fate of a clean plain tab of the
+    /// path: true replaces it with the diff (the fresh-open contract),
+    /// false opens the diff beside it (the flip's repeat press). Git
+    /// failures land in the status bar with a plain-open fallback;
+    /// returns whether a view opened.
+    fn open_scm_head_diff(&mut self, scm_root: &Path, rel: &str, reuse_plain_tab: bool) -> bool {
+        let abs = scm_root.join(rel);
+        let enc = self.open_tab_encoding(&abs);
+        let texts = crate::git::read_bytes_at_head(scm_root, rel).and_then(|head| {
+            let working = std::fs::read(&abs).map_err(|e| e.to_string())?;
+            let decode = |b: &[u8]| crate::widgets::editor::decode_blob(b, enc);
+            decode(&head)
+                .zip(decode(&working))
+                .ok_or_else(|| format!("{rel} is not {}", enc.name()))
+        });
+        match texts {
+            Ok((head_text, working_text)) => {
+                let label = std::path::PathBuf::from(format!("{rel} (HEAD)"));
+                let unsaved = self.unsaved_text_in_any_group(&abs);
+                match self.editor.open_head_diff_with_texts(
+                    label,
+                    &head_text,
+                    unsaved.as_deref().unwrap_or(&working_text),
+                    &abs,
+                    true,
+                    unsaved.is_some(),
+                    reuse_plain_tab,
+                ) {
+                    Ok(()) => {
+                        self.tag_open_diff(crate::widgets::diff::DiffSource::HeadVsWorking {
+                            root: scm_root.to_path_buf(),
+                            rel: rel.to_string(),
+                        });
+                        if let Some(diff) = self.editor.diff.as_mut() {
+                            diff.text_encoding = enc;
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        self.status = format!("Diff failed: {e}");
+                        false
+                    }
+                }
+            }
+            Err(e) => {
+                let why = self.git_error_line("show HEAD", &e);
+                self.status = format!("git show HEAD failed: {why}");
+                // Fall back to plain open so the user still sees
+                // something rather than nothing.
+                if abs.is_file() {
+                    self.editor.open_pinned(&abs).is_ok()
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// The flip half of [`Self::open_source_control_entry`], for rows
+    /// that have both views (modified, not a submodule): with the diff
+    /// open and the file not, the press opens the file's editable tab
+    /// beside the diff; with the file open and the diff not, it opens
+    /// the diff beside the file's tab; with both open, it selects the
+    /// tab the press is not looking at — the focused group's active tab
+    /// decides which that is. Flipping back onto a diff whose file tab
+    /// holds unsaved edits rebuilds the view from the buffer, the way a
+    /// fresh open does (#1572). Returns whether the press was a flip;
+    /// false means the row falls through to the default open.
+    fn flip_source_control_views(&mut self, scm_root: &Path, entry_idx: usize) -> bool {
+        use crate::git::ChangeKind;
+        let Some(entry) = self.source_control.entries.get(entry_idx).cloned() else {
+            return false;
+        };
+        if !matches!(
+            entry.kind,
+            ChangeKind::Modified | ChangeKind::StagedModified
+        ) || crate::git::is_submodule(scm_root, &entry.path)
+        {
+            return false;
+        }
+        let diff_tab = self.find_scm_diff_tab(scm_root, &entry.path);
+        let abs = scm_root.join(&entry.path);
+        let file_tab = self.find_plain_file_tab(&abs);
+        if diff_tab.is_none() && file_tab.is_none() {
+            return false; // the first press: the default open decides
+        }
+        self.source_control.selected_change = Some(entry_idx);
+        match (diff_tab, file_tab) {
+            // The diff is open and the file is not: the press opens the
+            // file's own editable tab beside the diff.
+            (Some(_), None) => match self.editor.open_pinned(&abs) {
+                Ok(()) => {
+                    self.after_scm_view_opened();
+                    true
+                }
+                Err(e) => {
+                    self.status = format!("Open failed: {e}");
+                    true
+                }
+            },
+            // The file is open and its diff is not: the press opens the
+            // diff beside the file's tab, leaving the tab alone.
+            (None, Some(_)) => {
+                let opened = self.open_scm_head_diff(scm_root, &entry.path, false);
+                if opened {
+                    self.after_scm_view_opened();
+                }
+                true
+            }
+            // Both views are open: select the one the press is not
+            // looking at.
+            (Some(diff_loc), Some(file_loc)) => {
+                let on_diff = diff_loc
+                    == (
+                        self.editor_layout.active_dfs_index(),
+                        self.editor.active_index(),
+                    );
+                if on_diff {
+                    self.select_editor_tab_in_group(file_loc);
+                } else {
+                    // A dirty file tab makes the open diff stale: move
+                    // onto the diff's tab first so the rebuild replaces
+                    // that tab in place, then rebuild from the buffer.
+                    let stale = self.tab_in_group(file_loc).is_some_and(|e| e.dirty);
+                    self.select_editor_tab_in_group(diff_loc);
+                    if stale && self.open_scm_head_diff(scm_root, &entry.path, false) {
+                        self.after_scm_view_opened();
+                    }
+                }
+                true
+            }
+            (None, None) => false, // the early return above owns this case
+        }
+    }
+
+    /// The Source Control diff tab for `rel` in `scm_root`, in any split
+    /// group: a diff view tagged `HeadVsWorking` for exactly that
+    /// repository and path. A TIMELINE or two-file diff of the same path
+    /// is a different view and does not answer the flip.
+    fn find_scm_diff_tab(&self, scm_root: &Path, rel: &str) -> Option<(usize, usize)> {
+        self.find_tab_in_any_group(|e| {
+            e.diff.as_ref().is_some_and(|d| {
+                matches!(
+                    &d.source,
+                    crate::widgets::diff::DiffSource::HeadVsWorking { root, rel: r }
+                        if root == scm_root && r == rel
+                )
+            })
+        })
+    }
+
+    /// The file's own editable tab for `abs`, in any split group: the
+    /// tab `open_pinned` would reuse — same path, no diff or symbol
+    /// view painted over the buffer.
+    fn find_plain_file_tab(&self, abs: &Path) -> Option<(usize, usize)> {
+        self.find_tab_in_any_group(|e| {
+            e.path.as_deref() == Some(abs) && e.diff.is_none() && e.symbol_view.is_none()
+        })
     }
 
     /// The card's Initialize Repository: `git init` in the folder Source

@@ -257,6 +257,169 @@ fn scm_two_hunk_app() -> (tempfile::TempDir, App) {
     (tmp, app)
 }
 
+/// A repeat press on a change row flips its two views: the first click opens
+/// the HEAD diff, the second opens the file's own editable tab beside it,
+/// and every press after that switches between the two open tabs — the
+/// row never stacks a third view of itself.
+#[test]
+fn clicking_the_same_source_control_row_flips_between_the_diff_and_the_file() {
+    let (tmp, f) = repo_with_seed("a = 1\n");
+    std::fs::write(&f, "a = 2\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    assert!(wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "seed.txt")
+    }));
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "seed.txt")
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let list = app.source_control.last_list_area;
+    let row = (list.y..list.y + list.height)
+        .find(|y| app.source_control.entry_at_y(*y) == Some(idx))
+        .expect("the seed.txt row renders");
+    let col = list.x + 4;
+
+    left_click(&mut app, col, row);
+    assert!(
+        app.editor.diff.is_some(),
+        "the first click opens the HEAD diff"
+    );
+    assert_eq!(app.editor.tab_count(), 1, "one view so far");
+
+    left_click(&mut app, col, row);
+    assert!(
+        app.editor.diff.is_none(),
+        "the repeat press flips to the editable file"
+    );
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(f.as_path()),
+        "the file's own tab is the active view"
+    );
+    assert_eq!(
+        app.editor.tab_count(),
+        2,
+        "the diff tab stays open beside the file"
+    );
+    assert_eq!(diff_tab_count(&app), 1, "still one diff tab");
+
+    left_click(&mut app, col, row);
+    assert!(
+        app.editor.diff.is_some(),
+        "the next press switches back to the diff tab"
+    );
+    assert_eq!(app.editor.tab_count(), 2, "switching selects, never stacks");
+
+    left_click(&mut app, col, row);
+    assert!(
+        app.editor.diff.is_none(),
+        "and the press after that is back on the file"
+    );
+    assert_eq!(app.editor.tab_count(), 2);
+}
+
+/// Enter in the change list is the keyboard's press on the row and flips
+/// the same pair: the first Enter opens the diff, the next opens the
+/// file's tab, later ones switch between the two. Opening moves focus to
+/// the editor, so the test walks it back to the list between presses.
+#[test]
+fn enter_in_the_source_control_list_flips_between_the_diff_and_the_file() {
+    let (tmp, f) = repo_with_seed("a = 1\n");
+    std::fs::write(&f, "a = 2\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    assert!(wait_for_changes(&mut app, |a| {
+        a.source_control
+            .entries
+            .iter()
+            .any(|e| e.path == "seed.txt")
+    }));
+    let idx = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "seed.txt")
+        .unwrap();
+    let flip_enter = |app: &mut App| {
+        app.focus_pane(Pane::Tree);
+        app.source_control.keys = KeyStop::List;
+        app.source_control.selected_change = Some(idx);
+        press(app, KeyCode::Enter, KeyModifiers::NONE);
+    };
+    flip_enter(&mut app);
+    assert!(app.editor.diff.is_some(), "Enter opens the HEAD diff");
+    assert_eq!(app.editor.tab_count(), 1);
+    flip_enter(&mut app);
+    assert!(
+        app.editor.diff.is_none(),
+        "the repeat Enter flips to the editable file"
+    );
+    assert_eq!(app.editor.path.as_deref(), Some(f.as_path()));
+    assert_eq!(app.editor.tab_count(), 2, "both tabs are open");
+    flip_enter(&mut app);
+    assert!(
+        app.editor.diff.is_some(),
+        "and Enter switches back to the open diff tab"
+    );
+    assert_eq!(app.editor.tab_count(), 2, "switching selects, never stacks");
+}
+
+/// Flipping back to the diff of a file with unsaved edits rebuilds the
+/// view from the buffer — the same guarantee a fresh open gives (#1572),
+/// now holding across the flip: the diff tab is replaced in place, still
+/// the only diff tab, and the file's tab keeps its edits.
+#[test]
+fn flipping_back_to_a_dirty_file_s_diff_rebuilds_the_view_from_the_buffer() {
+    let (_tmp, f, mut app, idx) = scm_app_with_an_unsaved_modified_file();
+    app.open_source_control_entry(idx);
+    assert!(app.editor.diff.is_some(), "the press opens the diff");
+    assert_eq!(
+        app.editor.tab_count(),
+        2,
+        "the dirty file tab was not replaced"
+    );
+    app.open_source_control_entry(idx);
+    assert!(
+        app.editor.diff.is_none(),
+        "the repeat press flips to the dirty file tab"
+    );
+    assert!(
+        app.editor.dirty,
+        "flipping to the tab keeps its unsaved edits"
+    );
+    type_keys(&mut app, "X");
+    let buffer_line = app.editor.lines[0].clone();
+    app.open_source_control_entry(idx);
+    assert!(app.editor.diff.is_some(), "flipping back lands on the diff");
+    assert_eq!(
+        diff_tab_count(&app),
+        1,
+        "the flip replaces the diff tab, never stacks"
+    );
+    let diff = app.editor.diff.as_ref().expect("the diff view is open");
+    assert!(
+        diff.right_is_unsaved,
+        "the rebuilt view still reads the buffer, not disk"
+    );
+    assert_eq!(
+        diff.right_lines,
+        vec![buffer_line],
+        "the rebuilt diff shows the newest buffer text"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap(),
+        "a = 2\n",
+        "the disk is untouched"
+    );
+}
+
 /// #965: in an SCM diff, `s` stages only the first visible hunk (when no caret)
 /// or the hunk under the caret, committing from the commit box commits only
 /// that staged hunk, and `u` unstages only the hunk under the caret.
@@ -8450,10 +8613,11 @@ fn unsaved_file_scm_diff_shows_buffer_reuses_tab_and_gates_hunk_actions() {
 }
 
 /// #1572: Source Control diff finds an unsaved copy in an inactive split
-/// group, while a clean file's tab is reused directly as the diff and allows
-/// hunk staging.
+/// group and takes its text; with a clean file's tab open, the press opens
+/// the diff beside it and the row flips between the two views, hunk
+/// staging allowed.
 #[test]
-fn scm_diff_finds_unsaved_copy_in_inactive_split_and_reuses_clean_tab() {
+fn scm_diff_finds_unsaved_copy_in_inactive_split_and_flips_beside_a_clean_tab() {
     let (_tmp, _f, mut app, idx) = scm_app_with_an_unsaved_modified_file();
     app.split_editor();
     assert!(!app.editor.dirty, "the active group's copy is clean");
@@ -8483,8 +8647,21 @@ fn scm_diff_finds_unsaved_copy_in_inactive_split_and_reuses_clean_tab() {
         .position(|e| e.path == "seed.txt")
         .unwrap();
     app.open_source_control_entry(idx);
+    assert_eq!(
+        app.editor.tab_count(),
+        2,
+        "the press opens the diff beside the clean file tab"
+    );
     app.open_source_control_entry(idx);
-    assert_eq!(app.editor.tab_count(), 1, "the clean tab becomes the diff");
+    assert!(
+        app.editor.diff.is_none(),
+        "the repeat press flips to the file's tab"
+    );
+    app.open_source_control_entry(idx);
+    assert!(
+        app.editor.diff.is_some(),
+        "and flips back onto the diff tab"
+    );
     let diff = app.editor.diff.as_ref().expect("a diff view is open");
     assert_eq!(diff.right_lines, vec!["a = 2".to_string()]);
     app.stage_hunk_at_caret();

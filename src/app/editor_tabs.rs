@@ -884,6 +884,63 @@ impl App {
         self.sync_run_debug_if_file_changed();
     }
 
+    /// The first tab in any editor group matching `pick`, as
+    /// `(leaf dfs, tab index)` — the coordinates [`Self::tab_in_group`]
+    /// and [`Self::select_editor_tab_in_group`] speak. Groups are
+    /// visited focused-first, then left-to-right / top-to-bottom as
+    /// `all_groups` walks them; the chain position maps back to the
+    /// leaf index by skipping the active leaf.
+    pub(super) fn find_tab_in_any_group(
+        &self,
+        pick: impl Fn(&Editor) -> bool,
+    ) -> Option<(usize, usize)> {
+        let active = self.editor_layout.active_dfs_index();
+        for (pos, group) in self.editor_layout.all_groups(&self.editor).enumerate() {
+            if let Some(tab) = group.editors.iter().position(&pick) {
+                let dfs = if pos == 0 {
+                    active
+                } else {
+                    let i = pos - 1;
+                    if i < active { i } else { i + 1 }
+                };
+                return Some((dfs, tab));
+            }
+        }
+        None
+    }
+
+    /// The tab at `(dfs, tab)` coordinates, or `None` when the group
+    /// or the tab is gone meanwhile.
+    pub(super) fn tab_in_group(&self, (dfs, tab): (usize, usize)) -> Option<&Editor> {
+        let active = self.editor_layout.active_dfs_index();
+        let group = if dfs == active {
+            &self.editor
+        } else {
+            let i = if dfs > active { dfs - 1 } else { dfs };
+            self.editor_layout.inactive_groups().nth(i)?
+        };
+        group.editors.get(tab)
+    }
+
+    /// Move onto a tab found by [`Self::find_tab_in_any_group`]: a tab
+    /// in a background split hoists its group into focus the way the
+    /// group-focus chord does, then the tab is selected and pinned — a
+    /// preview tab reached by a press is one the user asked for, so it
+    /// stays. Editor focus follows, and the file's poll mtime re-arms
+    /// like on any view switch.
+    pub(super) fn select_editor_tab_in_group(&mut self, (dfs, tab): (usize, usize)) {
+        if dfs != self.editor_layout.active_dfs_index() {
+            let hoisted = std::mem::take(&mut self.editor);
+            self.editor = self.editor_layout.refocus_to_dfs(hoisted, dfs);
+        }
+        if let Some(e) = self.editor.editors.get_mut(tab) {
+            e.preview = false;
+        }
+        self.editor.select(tab);
+        self.focus_pane(Pane::Editor);
+        self.sync_open_file_poll_mtime();
+    }
+
     /// The seam (if any) the cell `(col, row)` lands on, using the same
     /// two-cell hit-zone as the sidebar/terminal seams. Returns a clone so an
     /// in-flight drag can hold the boundary across frames.

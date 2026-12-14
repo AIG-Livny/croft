@@ -534,7 +534,7 @@ pub fn render(
             }
             PatchRow::Body(fi, li) => {
                 if let Some(line) = view.files.get(fi).and_then(|f| f.body.get(li)) {
-                    paint_row(buf, area, y, line, ink, &tints, numw);
+                    paint_row(buf, area, y, line, ink, &tints, numw, 0);
                 }
             }
             PatchRow::Note(fi, ni) => {

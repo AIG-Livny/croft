@@ -888,7 +888,34 @@ impl App {
         self.hover.diagnostic = None;
         self.hover.request_id = None;
         // The hunk peek is a glance too: any key retires it, and the key
-        // then means what it meant without the peek.
+        // then means what it meant without the peek — except its own plain
+        // arrows, which read the peek while it is open: Up/Down carry the
+        // body between hunks as the wheel does, Left/Right slide long rows
+        // sideways. Everything else, modified arrows included, retires the
+        // peek first and keeps its old meaning.
+        if let Some(peek) = self.hunk_peek.as_mut()
+            && key.modifiers.is_empty()
+        {
+            match key.code {
+                KeyCode::Up => {
+                    peek.scroll_by(-1);
+                    return Ok(());
+                }
+                KeyCode::Down => {
+                    peek.scroll_by(1);
+                    return Ok(());
+                }
+                KeyCode::Left => {
+                    peek.hscroll_by(-1);
+                    return Ok(());
+                }
+                KeyCode::Right => {
+                    peek.hscroll_by(1);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         self.hunk_peek = None;
         // `Cmd+K` leader: if armed, this keystroke is the second half of a
         // `Cmd+K`-prefixed chord, as in VS Code. A key that only goes down,

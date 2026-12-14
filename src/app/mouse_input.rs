@@ -358,6 +358,24 @@ impl App {
             self.hover.request_id = None;
             return;
         }
+        // The hunk peek covers the editor: a pointer over its area is over
+        // the peek, not over the code behind it, so nothing there arms a
+        // hover dwell or keeps a hover popup — a tooltip for hidden code
+        // would read as the peek having something to say, and the peek has
+        // none.
+        if self
+            .hunk_peek
+            .as_ref()
+            .is_some_and(|p| rect_contains(p.last_area, col, row))
+        {
+            self.hover.dwell.clear();
+            self.hover.popup = None;
+            self.hover.word = None;
+            self.hover.diagnostic = None;
+            self.hover.request_id = None;
+            self.blame_hover = None;
+            return;
+        }
         self.hover
             .dwell
             .on_move(std::time::Instant::now(), col, row);
@@ -412,6 +430,17 @@ impl App {
     /// timer doesn't have to be driven to test the resolution logic. Returns
     /// `true` when `self.hover.popup` changed synchronously.
     pub(super) fn hover_at_cell(&mut self, col: u16, row: u16) -> bool {
+        // A cell the hunk peek covers resolves no hover: the code under it
+        // is hidden, and its tooltip would land over the peek as if the
+        // peek itself had something to say. This also guards a dwell armed
+        // before the peek opened — a resting pointer, then a bar click.
+        if self
+            .hunk_peek
+            .as_ref()
+            .is_some_and(|p| rect_contains(p.last_area, col, row))
+        {
+            return false;
+        }
         if let Some(hash) = self.editor.blame_commit_at(col, row) {
             self.hover_blame_card(col, row, hash.to_string());
             return false;

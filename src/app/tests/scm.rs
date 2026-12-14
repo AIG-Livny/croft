@@ -7665,7 +7665,9 @@ fn the_hunk_peek_revert_button_restores_the_hunk_without_asking() {
 }
 
 /// The peek is a glance: `✕`, a click anywhere outside (swallowed, so the
-/// caret never jumps under the closing click), and any key all retire it.
+/// caret never jumps under the closing click), and any key but its own
+/// arrows all retire it (the arrows are tested in
+/// `the_arrow_keys_navigate_the_open_hunk_peek`).
 #[test]
 fn the_hunk_peek_retires_on_close_click_outside_or_any_key() {
     let (mut app, _t) = app_with_change_bars();
@@ -7799,6 +7801,233 @@ fn a_staged_hunk_peek_shows_the_diff_but_no_stage_button() {
     let peek = app.hunk_peek.as_ref().unwrap();
     assert_eq!(peek.btn_stage, ratatui::layout::Rect::default());
     assert_eq!(peek.btn_revert.width, 1, "revert of a staged hunk stays");
+}
+
+/// `value_1`..`value_20` committed as `value_i .` lines, line 5 changed
+/// and line 9 deleted (the #1352 shape, with punctuation to hover), plus an
+/// error diagnostic on the `.` of line 8 — punctuation hovers resolve
+/// synchronously, with no language server in the way.
+fn app_with_squiggle_and_change_bars() -> (App, tempfile::TempDir) {
+    use crate::lsp::manager::{Diagnostic, DiagnosticSeverity};
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("v.txt");
+    let body: String = (1..=20).map(|i| format!("value_{i} .\n")).collect();
+    std::fs::write(&f, &body).unwrap();
+    git_ok(root, &["add", "v.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "values"]);
+    let edited: String = (1..=20)
+        .filter(|&i| i != 9)
+        .map(|i| {
+            if i == 5 {
+                String::from("value_FIVE .\n")
+            } else {
+                format!("value_{i} .\n")
+            }
+        })
+        .collect();
+    std::fs::write(&f, &edited).unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.sync_git_gutters();
+    app.editor.apply_diagnostics(
+        f.clone(),
+        vec![Diagnostic {
+            start_line: 7,
+            start_char: 8,
+            end_line: 7,
+            end_char: 9,
+            severity: DiagnosticSeverity::Error,
+            message: String::from("unexpected token"),
+            tags: Default::default(),
+            code: None,
+            origin: None,
+        }],
+    );
+    (app, tmp)
+}
+
+/// The peek covers the code under it, so a pointer resting on the peek must
+/// not surface a tooltip for what the peek hides — the peek is what the
+/// pointer is over, and the peek has no tooltip. The same cell hovers
+/// normally while the peek is shut.
+#[test]
+fn the_open_hunk_peek_keeps_the_hover_tooltips_under_it() {
+    let (mut app, _t) = app_with_squiggle_and_change_bars();
+    draw(&mut app, 100, 30);
+    let text_x = app.editor.last_inner.x + app.editor.last_gutter_width + 1;
+    let cell = (text_x + 8, app.editor.last_inner.y + 7); // the `.` of value_8 .
+    app.hover_at_cell(cell.0, cell.1);
+    assert!(
+        app.hover.popup.is_some(),
+        "without the peek the squiggle hovers"
+    );
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4;
+    click_and_release(&mut app, bar_x, bar_y);
+    draw(&mut app, 100, 30);
+    let area = app
+        .hunk_peek
+        .as_ref()
+        .expect("the bar opened the peek")
+        .last_area;
+    assert!(
+        rect_contains(area, cell.0, cell.1),
+        "the squiggle's cell lies under the peek: {area:?}"
+    );
+    // A dwell armed while the pointer rests on that cell must not fire.
+    let past = std::time::Instant::now() - HOVER_DELAY * 2;
+    app.hover.dwell.on_move(past, cell.0, cell.1);
+    app.poll_hover();
+    assert!(
+        app.hover.popup.is_none(),
+        "no tooltip for code the peek hides"
+    );
+    // A pointer moving onto the peek arms no dwell at all.
+    app.handle_mouse(mouse(MouseEventKind::Moved, cell.0, cell.1));
+    assert!(
+        app.hover.dwell.cell().is_none(),
+        "the peek's area arms no hover dwell"
+    );
+    // And the direct resolution is guarded too.
+    app.hover_at_cell(cell.0, cell.1);
+    assert!(
+        app.hover.popup.is_none(),
+        "the peek's area resolves no hover"
+    );
+}
+
+/// `value_1`..`value_30` committed, then line 5 replaced by a row far
+/// wider than any pane and lines 15 and 28 changed a screen lower: the peek
+/// opened on line 5 has both a taller change set to scroll down and a
+/// longer row to slide. The long row makes the editor's horizontal
+/// scrollbar appear, which costs the pane its last text row — so the long
+/// change must sit on a bar the test can still click.
+fn app_with_a_long_row_and_distant_bars() -> (App, tempfile::TempDir) {
+    let tmp = make_committed_repo();
+    let root = tmp.path();
+    let f = root.join("v.txt");
+    let body: String = (1..=30).map(|i| format!("value_{i}\n")).collect();
+    std::fs::write(&f, &body).unwrap();
+    git_ok(root, &["add", "v.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "values"]);
+    let long = format!("HEAD_MARK_{}TAIL_MARK", "x".repeat(60));
+    let edited: String = (1..=30)
+        .map(|i| match i {
+            5 => format!("{long}\n"),
+            15 => String::from("value_FIFTEEN\n"),
+            28 => String::from("value_TWENTY_EIGHT\n"),
+            _ => format!("value_{i}\n"),
+        })
+        .collect();
+    std::fs::write(&f, &edited).unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.sync_git_gutters();
+    (app, tmp)
+}
+
+/// While the peek is open the plain arrow keys read it instead of the file
+/// behind it: Up/Down carry its body as the wheel does, the caret stays put
+/// under it, and any other key — modified arrows included — still retires
+/// the peek and keeps its old meaning.
+#[test]
+fn the_arrow_keys_navigate_the_open_hunk_peek() {
+    let (mut app, _t) = app_with_a_long_row_and_distant_bars();
+    draw(&mut app, 100, 30);
+    let bar_x = app.editor.last_inner.x + app.editor.last_gutter_width;
+    let bar_y = app.editor.last_inner.y + 4; // line 5: the long row
+    click_and_release(&mut app, bar_x, bar_y);
+    draw(&mut app, 100, 30);
+    let peek = app.hunk_peek.as_ref().expect("the bar opened the peek");
+    let scroll_before = peek.scroll;
+    let max = peek.max_scroll(peek.last_area);
+    assert!(
+        usize::from(max) > usize::from(scroll_before),
+        "the change set is taller than the body shown: scroll {scroll_before}, max {max}"
+    );
+    let caret_before = (app.editor.cursor_row, app.editor.cursor_col);
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Down, KeyModifiers::empty()))
+            .unwrap();
+    }
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("Down scrolls the peek instead of retiring it");
+    let down = peek.scroll;
+    assert!(
+        down > scroll_before,
+        "Down carries the body like the wheel: {scroll_before} -> {down}"
+    );
+    assert_eq!(down, (scroll_before + 3).min(max));
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Up, KeyModifiers::empty()))
+            .unwrap();
+    }
+    assert_eq!(
+        app.hunk_peek
+            .as_ref()
+            .expect("Up scrolls it back, still open")
+            .scroll,
+        down - 2
+    );
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        caret_before,
+        "the caret stays put under the peek while its arrows run"
+    );
+    // The long row hangs off the pane's edge; the peek's own Left/Right
+    // slide it sideways so the hidden end becomes readable.
+    let peek_area = app
+        .hunk_peek
+        .as_ref()
+        .expect("the peek is still open")
+        .last_area;
+    let maxh = app.hunk_peek.as_ref().unwrap().max_hscroll(peek_area);
+    assert!(
+        usize::from(maxh) >= 5,
+        "the long row is worth sliding: max {maxh}"
+    );
+    for _ in 0..5 {
+        app.handle_key(key(KeyCode::Right, KeyModifiers::empty()))
+            .unwrap();
+    }
+    let peek = app
+        .hunk_peek
+        .as_ref()
+        .expect("Right slides the peek, not the caret under it");
+    assert_eq!(peek.hscroll, 5, "Right slides the long row sideways");
+    app.handle_key(key(KeyCode::Left, KeyModifiers::empty()))
+        .unwrap();
+    assert_eq!(
+        app.hunk_peek.as_ref().unwrap().hscroll,
+        4,
+        "Left slides it back"
+    );
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        caret_before,
+        "the caret is still put after the sideways arrows too"
+    );
+    // A modified arrow is not the peek's: it retires the peek and still
+    // moves the caret, as it did before the peek knew about arrows.
+    app.handle_key(key(KeyCode::Down, KeyModifiers::SHIFT))
+        .unwrap();
+    assert!(app.hunk_peek.is_none(), "Shift+Down retires the peek");
+    assert_eq!(
+        app.editor.cursor_row,
+        caret_before.0 + 1,
+        "and Shift+Down still moves the caret"
+    );
+    // A plain letter still retires it and types as it always did.
+    click_and_release(&mut app, bar_x, bar_y);
+    assert!(app.hunk_peek.is_some(), "the bar opened the peek again");
+    app.handle_key(key(KeyCode::Char('x'), KeyModifiers::empty()))
+        .unwrap();
+    assert!(app.hunk_peek.is_none(), "any other key still retires it");
 }
 
 /// #989: an App on the issue's repro, a merge stopped on a conflict.

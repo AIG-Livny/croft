@@ -7,8 +7,11 @@
 //! wear the diff tab's own tints: a dark band for the row, a brighter one
 //! for the characters inside it that differ. Its action row is `+` stage
 //! (only while the hunk is unstaged), `↩` revert, `✕` close, and the peek
-//! retires on any key, an outside click, or a second click on the same bar:
-//! it is a glance, not a mode, and never takes the keyboard.
+//! retires on any key but its own arrows — while it is open the plain
+//! arrows read it: Up/Down carry the body between hunks as the wheel does,
+//! Left/Right slide long rows sideways — an outside click, or a second
+//! click on the same bar: it is a glance, not a mode, and borrows only the
+//! arrows.
 
 use ratatui::{
     buffer::Buffer,
@@ -125,6 +128,10 @@ pub struct HunkPeek {
     pub pointer: Option<(u16, u16)>,
     /// Body rows scrolled off the top.
     pub scroll: u16,
+    /// Body columns slid off the left edge of long rows: the peek's own
+    /// Left/Right axis, marked by `‹` and `›`, while the wheel and
+    /// Up/Down carry the vertical one.
+    pub hscroll: u16,
     /// The change-bar cell `(x, y)` the peek anchors to.
     pub anchor: (u16, u16),
     /// Where the peek last painted, so the mouse knows it is over it.
@@ -161,6 +168,7 @@ impl HunkPeek {
             theme: crate::theme::Theme::default(),
             pointer: None,
             scroll: 0,
+            hscroll: 0,
             anchor,
             last_area: Rect::default(),
             btn_stage: Rect::default(),
@@ -215,6 +223,41 @@ impl HunkPeek {
     pub fn scroll_by(&mut self, delta: i32) {
         let max = self.max_scroll(self.last_area);
         self.scroll = (i32::from(self.scroll) + delta).clamp(0, i32::from(max)) as u16;
+    }
+
+    /// The widest body row's text, in display cells.
+    fn max_text_width(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|l| UnicodeWidthStr::width(l.text.as_str()))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Cells a body row's text has inside `area`: the interior minus the
+    /// two number columns, their spaces and the sign.
+    fn text_room(&self, area: Rect) -> usize {
+        usize::from(area.width.saturating_sub(2))
+            .saturating_sub(Self::gutter_cells(self.number_width()))
+    }
+
+    /// How far the body slides sideways before the longest row's end
+    /// shows. Once anything has slid, one cell of the room stands as the
+    /// `‹` marking the hidden left edge, so the window is one narrower
+    /// than the room and the far end lands one cell earlier.
+    pub fn max_hscroll(&self, area: Rect) -> u16 {
+        let room = self.text_room(area);
+        if room < 2 || self.max_text_width() <= room {
+            return 0;
+        }
+        (self.max_text_width() - (room - 1)).min(u16::MAX as usize) as u16
+    }
+
+    /// Slide the body sideways by `delta` cells, clamped like the
+    /// vertical scroll.
+    pub fn hscroll_by(&mut self, delta: i32) {
+        let max = self.max_hscroll(self.last_area);
+        self.hscroll = (i32::from(self.hscroll) + delta).clamp(0, i32::from(max)) as u16;
     }
 
     /// Placement like [`crate::widgets::hover_popup::HoverPopup`] for its
@@ -324,8 +367,11 @@ fn paint_number(buf: &mut Buffer, x: u16, y: u16, width: u16, right: Option<usiz
 /// characters on the brighter fill. Cells are counted in display columns, so
 /// a wide character before a change does not shift the mark. A change
 /// clipped off the right edge leaves a `›` in its own fill rather than
-/// vanishing. The commit patch view paints its body rows through this, so
-/// the two reads are one read.
+/// vanishing. `hscroll` slides the text left by that many cells,
+/// reserving the first text cell for the `‹` that marks what the slide
+/// hides. The commit patch view paints its body rows through this, so the
+/// two reads are one read; it never slides and passes 0.
+#[allow(clippy::too_many_arguments)] // the row's whole paint contract; callers pass it whole
 pub(crate) fn paint_row(
     buf: &mut Buffer,
     area: Rect,
@@ -334,6 +380,7 @@ pub(crate) fn paint_row(
     ink: Style,
     tints: &DiffTints,
     numw: u16,
+    hscroll: usize,
 ) {
     let (band, hit): (Option<Color>, Option<Color>) = match line.kind {
         HunkLine::Context | HunkLine::Folded => (None, None),
@@ -370,20 +417,54 @@ pub(crate) fn paint_row(
 
     let room = w - cols;
     let text_x = x + cols as u16;
-    let fits = UnicodeWidthStr::width(line.text.as_str()) <= room;
+    // The sideways slide: once anything has slid, the first text cell
+    // stands for the `‹` that marks what the scroll hid on the left —
+    // reserved for every row, so the text columns stay aligned mid-slide.
+    let window = if hscroll > 0 { room - 1 } else { room };
+    let chars: Vec<(char, usize)> = line
+        .text
+        .chars()
+        .map(|ch| (ch, UnicodeWidthChar::width(ch).unwrap_or(0).max(1)))
+        .collect();
+    let mut start = 0usize;
+    let mut slid = 0usize;
+    while start < chars.len() && slid < hscroll {
+        slid += chars[start].1;
+        start += 1;
+    }
+    // A row shorter than the slide has nothing left to show and nothing
+    // hanging off the left; a partly skipped row keeps its `‹`, since its
+    // own text does hang off that edge.
+    let hidden_left = hscroll > 0 && start > 0 && start < chars.len();
+    if hidden_left {
+        // A change the slide hid entirely behind the marker keeps the
+        // brighter fill, mirroring the right-edge flag below: the row must
+        // not read as edited nowhere when it was edited off-screen.
+        let past = line.change.is_some_and(|(_, end)| end <= start);
+        let bg = if past { hit.or(band) } else { band };
+        buf[(text_x, ry)]
+            .set_symbol("\u{2039}")
+            .set_style(on(ink, bg));
+    }
+    if window == 0 {
+        return;
+    }
+    let text_from = if hscroll > 0 { text_x + 1 } else { text_x };
+    let rest_width: usize = chars[start..].iter().map(|&(_, cw)| cw).sum();
+    let fits = rest_width <= window;
     let mut runs: Vec<(String, Style)> = Vec::new();
     let mut cur = String::new();
     let mut cur_style = on(ink, band);
     let mut cell = 0usize;
-    let mut idx = 0usize;
     let mut cut = false;
-    for ch in line.text.chars() {
-        let cw = UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
-        if !fits && cell + cw > room - 1 {
+    let mut cut_at = chars.len();
+    for (i, &(ch, cw)) in chars.iter().enumerate().skip(start) {
+        if !fits && cell + cw > window - 1 {
             cut = true;
+            cut_at = i;
             break;
         }
-        let style = if line.change.is_some_and(|(s, e)| idx >= s && idx < e) {
+        let style = if line.change.is_some_and(|(s, e)| i >= s && i < e) {
             on(ink, hit)
         } else {
             on(ink, band)
@@ -396,21 +477,20 @@ pub(crate) fn paint_row(
         }
         cur.push(ch);
         cell += cw;
-        idx += 1;
     }
     if !cur.is_empty() {
         runs.push((cur, cur_style));
     }
-    let mut cx = text_x;
+    let mut cx = text_from;
     for (s, style) in runs {
         buf.set_string(cx, ry, s.as_str(), style);
         cx += UnicodeWidthStr::width(s.as_str()) as u16;
     }
     if cut {
-        let flag = text_x + (room - 1) as u16;
+        let flag = text_from + (window - 1) as u16;
         // A change the clipping pushed off the edge keeps its own fill, so
         // the row can't look edited nowhere when it was edited everywhere.
-        let past = line.change.is_some_and(|(s, _)| s >= idx);
+        let past = line.change.is_some_and(|(s, _)| s >= cut_at);
         if past && hit.is_some() {
             buf[(flag, ry)]
                 .set_symbol("\u{203a}")
@@ -432,6 +512,9 @@ impl Widget for &mut HunkPeek {
             return;
         }
         self.last_area = area;
+        // A narrower pane than the one the slide learned about must not
+        // leave the text past what the new room can show.
+        self.hscroll = self.hscroll.min(self.max_hscroll(area));
         Clear.render(area, buf);
         let title = clip_cells(&self.label, (area.width - 4).max(1) as usize);
         let block = Block::default()
@@ -507,7 +590,16 @@ impl Widget for &mut HunkPeek {
                 HunkLine::Removed => Style::default().fg(self.theme.git_deleted()),
                 HunkLine::Folded => Style::default().add_modifier(Modifier::ITALIC),
             };
-            paint_row(buf, area, ry, line, ink, &tints, numw);
+            paint_row(
+                buf,
+                area,
+                ry,
+                line,
+                ink,
+                &tints,
+                numw,
+                usize::from(self.hscroll),
+            );
         }
         if note {
             let hidden = shown_total - drawn;
@@ -737,5 +829,42 @@ mod tests {
         p.focus = 0;
         let screen = painted(&mut p, 40, 10);
         assert!(screen.contains("42 unchanged"), "{screen}");
+    }
+
+    /// A row longer than the body slides sideways under the peek's own
+    /// Left/Right axis: the head gives way to the tail, `‹` marks what
+    /// hangs off the left edge, and the slide clamps at the longest row's
+    /// end.
+    #[test]
+    fn long_rows_slide_sideways_and_mark_the_hidden_left_edge() {
+        let mut p = peek(false);
+        let long = format!("HEAD_{}TAIL", "x".repeat(40));
+        p.lines = vec![
+            PeekLine::context("short_row", 0, 0),
+            PeekLine::added(long.as_str(), None, 1),
+        ];
+        p.focus = 1;
+        let screen = painted(&mut p, 44, 10);
+        assert!(
+            p.max_hscroll(p.last_area) > 0,
+            "the long row hangs off the right edge"
+        );
+        assert!(screen.contains("HEAD_"), "{screen}");
+        assert!(!screen.contains("TAIL"), "the tail is off-screen: {screen}");
+        p.hscroll_by(10);
+        let screen = painted(&mut p, 44, 10);
+        assert!(
+            screen.contains('\u{2039}'),
+            "the left edge marks what hangs off it: {screen}"
+        );
+        assert!(!screen.contains("HEAD_"), "the head slid away: {screen}");
+        p.hscroll_by(1000);
+        assert_eq!(p.hscroll, p.max_hscroll(p.last_area), "the slide clamps");
+        let screen = painted(&mut p, 44, 10);
+        assert!(
+            screen.contains("TAIL"),
+            "the tail is finally readable: {screen}"
+        );
+        assert!(!screen.contains("HEAD_"), "{screen}");
     }
 }

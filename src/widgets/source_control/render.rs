@@ -163,8 +163,10 @@ impl SourceControlPanel {
         self.last_init_repo_button_area = Rect::default();
         self.nested_repo_button_areas.clear();
 
-        // Row 2: branch row — a green branch glyph plus the branch name.
-        let mut y = inner.y + 2;
+        // Row 1: branch row, on the row right below the header — a green
+        // branch glyph plus the branch name. There is no blank row between
+        // the two: what the header block gives up, the change list gets.
+        let mut y = inner.y + 1;
         y = self.render_repositories_section(cx, inner, y, buf);
         if y >= inner.y + inner.height {
             return;
@@ -224,27 +226,34 @@ impl SourceControlPanel {
             ));
         }
         buf.set_line(inner.x, y, &Line::from(spans), inner.width);
-        y += 2; // blank gap below branch row
+        y += 1; // the commit field starts on the next row
 
-        // Rows y..y+3: commit-message input, a rounded box one row per
-        // message line (up to MESSAGE_MAX_ROWS, then it scrolls).
-        if y + 3 > inner.y + inner.height {
+        // Rows y..: the commit-message field — one row per message line (up
+        // to MESSAGE_MAX_ROWS, then it scrolls) and no box around it. The
+        // header block is the price the change list pays for the commit
+        // affordance, so the field is a raised band with hairline side rims
+        // and nothing else; a taller panel buys it more rows, never less.
+        if y + COMMIT_FIELD_MIN_ROWS > inner.y + inner.height {
             return;
         }
         let line_count = self.message.split('\n').count();
-        // Below the box: gap, Commit button, gap, the feedback line when
-        // there is one, the separator and a couple of change-list rows. A
-        // long message gives up rows (and scrolls) before any of those do;
-        // a short panel still gets a one-line box.
+        // Below the field: a blank row, the Commit button, the feedback line
+        // when there is one, the separator and a couple of change-list rows. A
+        // long message gives up rows (and scrolls) before any of those do; a
+        // short panel still gets a one-line field.
         let feedback_rows = if self.commit_feedback.is_some() { 2 } else { 0 };
-        let below = 1 + 3 + 1 + feedback_rows + 1 + MESSAGE_LIST_MIN_ROWS;
+        let below = COMMIT_FIELD_BUTTON_GAP_ROWS
+            + COMMIT_BUTTON_ROWS
+            + feedback_rows
+            + 1
+            + MESSAGE_LIST_MIN_ROWS;
         let left = inner.y + inner.height - y;
         let input_box = Rect {
             x: inner.x,
             y,
             width: inner.width,
-            height: (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16 + 2)
-                .min(left.saturating_sub(below).max(3))
+            height: (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16)
+                .min(left.saturating_sub(below).max(COMMIT_FIELD_MIN_ROWS))
                 .min(left),
         };
         self.last_input_area = input_box;
@@ -253,34 +262,49 @@ impl SourceControlPanel {
         } else {
             Style::default().fg(cx.theme.ui(Color::Rgb(0x60, 0x68, 0x78)))
         };
-        let input_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(input_border_style);
-        let input_inner = input_block.inner(input_box);
-        // Croft Loch: a raised well with a hairline edge (the rim at rest,
-        // the accent while it has the keyboard) in place of the rounded line
-        // box. The inner rect is the box's, so the text and the caret land on
-        // the same cells.
+        // Croft Loch: the well's raised tone and its hairline side bars (the
+        // rim at rest, the accent while it has the keyboard), which are all
+        // the edge a one-row field can show. A boxed theme keeps the two `│`
+        // the rounded box drew at its sides.
         let field_focused = cx.focused && self.keys == KeyStop::Message;
         match tones {
-            Some(t) => crate::widgets::surface::paint_field(
+            Some(t) => crate::widgets::surface::paint_field_line(
                 buf,
                 input_box,
                 t,
                 if field_focused { t.accent() } else { t.rim() },
             ),
-            None => input_block.render(input_box, buf),
+            None => {
+                for row in input_box.top()..input_box.bottom() {
+                    buf[(input_box.x, row)]
+                        .set_symbol("│")
+                        .set_style(input_border_style);
+                    if input_box.width > 1 {
+                        buf[(input_box.right() - 1, row)]
+                            .set_symbol("│")
+                            .set_style(input_border_style);
+                    }
+                }
+            }
         }
+        // The text rect the bordered box used to hand back, borders minus:
+        // the same column, the same width, so the caret, the placeholder and
+        // its key-hint tiers all stay where they were.
+        let input_inner = Rect {
+            x: input_box.x + 1,
+            y: input_box.y,
+            width: input_box.width.saturating_sub(2),
+            height: input_box.height,
+        };
         if input_inner.width > 0 && input_inner.height > 0 {
             let content_y = input_inner.y;
-            // 1-cell left padding inside the rounded border, and clamp the
-            // available text width to `input_inner.width - 2` so the
-            // string can never overflow past the right border into the
-            // editor pane. The previous `buf.set_string` call had no width
-            // cap and bled "r = push)" past the sidebar's right edge into
-            // the editor area on narrow sidebar widths, which the user
-            // reported as the placeholder visibly leaking out of the box.
+            // 1-cell left padding inside the field's rim, and clamp the
+            // available text width so the string can never overflow past the
+            // field's right edge into the editor pane. The previous
+            // `buf.set_string` call had no width cap and bled "r = push)"
+            // past the sidebar's right edge into the editor area on narrow
+            // sidebar widths, which the user reported as the placeholder
+            // visibly leaking out of the box.
             let text_x = input_inner.x + 1;
             let text_max = (input_inner.width as usize).saturating_sub(2);
             if self.message.is_empty() {
@@ -365,14 +389,14 @@ impl SourceControlPanel {
                 }
             }
         }
-        y += input_box.height + 1; // input box + 1-row gap
+        y += input_box.height + COMMIT_FIELD_BUTTON_GAP_ROWS; // one blank row before the button
 
-        // Rows y..y+3: chunky split-button — wide "Commit" main + narrow
-        // chevron caret. The caret reveals a "Commit & Push" dropdown so
-        // users have the same affordance VS Code surfaces. Narrow panels
+        // Row y: the Commit button, one row tall — wide "Commit" main +
+        // narrow chevron caret. The caret reveals a "Commit & Push" dropdown
+        // so users have the same affordance VS Code surfaces. Narrow panels
         // skip the split and render a plain Commit button so the caret
         // never collides with the label.
-        if y + 3 > inner.y + inner.height {
+        if y + COMMIT_BUTTON_ROWS > inner.y + inner.height {
             return;
         }
         // Black theme: brand-teal Commit button; Croft Dark keeps VS Code blue.
@@ -385,13 +409,13 @@ impl SourceControlPanel {
                 x: inner.x,
                 y,
                 width: main_w,
-                height: 3,
+                height: COMMIT_BUTTON_ROWS,
             };
             let caret_area = Rect {
                 x: inner.x + main_w + split_gap_w,
                 y,
                 width: split_caret_w,
-                height: 3,
+                height: COMMIT_BUTTON_ROWS,
             };
             self.last_button_area = main_area;
             self.last_commit_caret_area = caret_area;
@@ -410,13 +434,13 @@ impl SourceControlPanel {
                 x: inner.x,
                 y,
                 width: inner.width,
-                height: 3,
+                height: COMMIT_BUTTON_ROWS,
             };
             self.last_button_area = button_area;
             let hovered = crate::widgets::hover::contains(button_area, cx.pointer);
             render_button(buf, button_area, "Commit", blue, white, cx.theme, hovered);
         }
-        y += 3 + 1; // button + 1-row gap
+        y += COMMIT_BUTTON_ROWS; // the separator is the gap the block used to keep
 
         // Optional feedback line: its first line only, cut at the panel's
         // edge. Git's output runs to several lines and past any sidebar, and
@@ -797,6 +821,18 @@ impl SourceControlPanel {
         }
     }
 }
+
+/// Rows the commit-message field never shrinks below, however short the
+/// panel: one line to type in.
+const COMMIT_FIELD_MIN_ROWS: u16 = 1;
+
+/// Rows the Commit button takes. One: it is a row of the top block, and the
+/// change list below is what the panel exists to show.
+const COMMIT_BUTTON_ROWS: u16 = 1;
+
+/// Blank rows between the commit field and the Commit button: one, so the
+/// typed text does not sit flush against the button's face.
+const COMMIT_FIELD_BUTTON_GAP_ROWS: u16 = 1;
 
 /// Most rows a commit feedback message takes before it is cut with `…`.
 pub(super) const FEEDBACK_MAX_ROWS: usize = 4;

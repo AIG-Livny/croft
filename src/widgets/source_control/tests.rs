@@ -397,13 +397,13 @@ fn input_box_clips_placeholder_and_long_text_and_scrolls_horizontally() {
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     let mut buf = Buffer::empty(buf_area);
     p.draw(&ViewCx::default(), panel_area, &mut buf);
-    assert_row_clean(&buf, panel_area, p.last_input_area.y + 1, "placeholder");
+    assert_row_clean(&buf, panel_area, p.last_input_area.y, "placeholder");
 
     p.message = "this is a very long commit message that should not overflow the input box at all"
         .to_string();
     let mut buf = Buffer::empty(buf_area);
     p.draw(&ViewCx::default(), panel_area, &mut buf);
-    assert_row_clean(&buf, panel_area, p.last_input_area.y + 1, "typed message");
+    assert_row_clean(&buf, panel_area, p.last_input_area.y, "typed message");
 
     let mut p = SourceControlPanel::new();
     p.set_status(dummy_status_with_branch("main"), Vec::new());
@@ -417,7 +417,7 @@ fn input_box_clips_placeholder_and_long_text_and_scrolls_horizontally() {
         p.cursor_screen_pos(cx.focused).is_some(),
         "the caret must stay visible when the message exceeds the box width"
     );
-    let row = p.last_input_area.y + 1;
+    let row = p.last_input_area.y;
     let rendered: String = (p.last_input_area.x..p.last_input_area.right())
         .map(|x| buf[(x, row)].symbol())
         .collect();
@@ -458,23 +458,24 @@ fn cursor_screen_pos_visibility_and_position() {
 
     render_panel(&mut p, &focused, 40, 16);
     let r = p.last_input_area;
-    assert!(r.width >= 3 && r.height == 3, "input must be laid out");
+    assert!(r.width >= 3 && r.height == 1, "input must be laid out");
     assert_eq!(
         p.cursor_screen_pos(true),
-        Some((r.x + 2, r.y + 1)),
+        Some((r.x + 2, r.y)),
         "empty message caret sits at first inner text cell"
     );
     p.insert_str("fix");
     assert_eq!(
         p.cursor_screen_pos(true),
-        Some((r.x + 2 + 3, r.y + 1)),
+        Some((r.x + 2 + 3, r.y)),
         "caret advances one cell per char"
     );
 }
 
-/// Single-line messages stay in a 3-row box alongside the Commit button;
-/// multi-line messages grow per line, scroll past `MESSAGE_MAX_ROWS`, and
-/// shrink in short panels to preserve room for the Commit button and list.
+/// A one-line message keeps a one-row field next to the Commit button; a
+/// multi-line message grows one row per line, scrolls past `MESSAGE_MAX_ROWS`,
+/// and shrinks in short panels to preserve room for the Commit button and the
+/// change list.
 #[test]
 fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
     let focused = ViewCx {
@@ -482,64 +483,62 @@ fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
         ..ViewCx::default()
     };
 
-    // Compact 16-row panel still paints 3-row input and Commit button.
+    // Compact 16-row panel still paints the field and the Commit button.
     let mut p = SourceControlPanel::new();
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     render_panel(&mut p, &focused, 40, 16);
-    assert_eq!(p.last_input_area.height, 3);
+    assert_eq!(
+        p.last_input_area.height, 1,
+        "one line of message is one row"
+    );
     assert!(p.last_input_area.width >= 20);
     assert!(p.last_button_area.height > 0);
 
-    // One-line typed message keeps the 3-row box.
+    // One-line typed message keeps the one-row field.
     p.insert_str("just a subject");
     render_rows(&mut p, &ViewCx::default());
-    assert_eq!(p.last_input_area.height, 3);
+    assert_eq!(p.last_input_area.height, 1);
 
-    // Three-line message grows to 5 rows and places caret on line 3.
+    // Three-line message grows to three rows and places caret on line 3.
     let mut p = SourceControlPanel::new();
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     p.insert_str("subject\n\nbody");
     let rows = render_rows(&mut p, &focused);
     let input = p.last_input_area;
-    assert_eq!(input.height, 5, "three lines plus the border");
+    assert_eq!(input.height, 3, "one row per message line");
+    assert!(rows[input.y as usize].contains("subject"), "{rows:#?}");
     assert!(
-        rows[(input.y + 1) as usize].contains("subject"),
-        "{rows:#?}"
+        !rows[(input.y + 1) as usize].contains("body")
+            && !rows[(input.y + 1) as usize].contains("subject")
     );
-    assert!(
-        !rows[(input.y + 2) as usize].contains("body")
-            && !rows[(input.y + 2) as usize].contains("subject")
-    );
-    assert!(rows[(input.y + 3) as usize].contains("body"), "{rows:#?}");
+    assert!(rows[(input.y + 2) as usize].contains("body"), "{rows:#?}");
     assert_eq!(
         p.cursor_screen_pos(true),
-        Some((input.x + 2 + 4, input.y + 3))
+        Some((input.x + 2 + 4, input.y + 2))
     );
 
-    // Past MESSAGE_MAX_ROWS the box caps and scrolls to keep the caret visible.
+    // Past MESSAGE_MAX_ROWS the field caps and scrolls to keep the caret visible.
     let mut p = long_message_panel(12);
     let rows = render_rows(&mut p, &focused);
     let input = p.last_input_area;
-    assert_eq!(input.height, 2 + MESSAGE_MAX_ROWS as u16);
-    let last = &rows[(input.y + input.height - 2) as usize];
+    assert_eq!(input.height, MESSAGE_MAX_ROWS as u16);
+    let last = &rows[(input.y + input.height - 1) as usize];
     assert!(last.contains("line12"), "{rows:#?}");
     assert!(!rows.iter().any(|r| r.contains("line1 ")), "{rows:#?}");
     assert_eq!(
         p.cursor_screen_pos(true).unwrap().1,
-        input.y + input.height - 2
+        input.y + input.height - 1
     );
 
-    // Short panel shrinks the input so Commit button stays visible below it.
+    // Short panel shrinks the field so the Commit button stays visible below it.
     let mut p = long_message_panel(5);
     let rows = render_rows_in(&mut p, &focused, 16);
     let button = p.last_button_area;
-    assert_eq!(button.height, 3, "{rows:#?}");
+    assert_eq!(button.height, 1, "{rows:#?}");
     assert!(button.y + button.height <= 16, "{button:?}");
-    assert!(
-        rows[(button.y + 1) as usize].contains("Commit"),
-        "{rows:#?}"
-    );
-    assert!(p.last_input_area.y + p.last_input_area.height < button.y);
+    assert!(rows[button.y as usize].contains("Commit"), "{rows:#?}");
+    // One blank row between the field's text and the button's face.
+    assert_eq!(p.last_input_area.y + p.last_input_area.height + 1, button.y);
     let (_, caret_y) = p.cursor_screen_pos(true).unwrap();
     assert!(rows[caret_y as usize].contains("line5"), "{rows:#?}");
 
@@ -553,7 +552,6 @@ fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
     );
     assert!(p.last_list_area.y + p.last_list_area.height <= 20);
 }
-
 /// Header paints `SOURCE CONTROL` on the first inner row (not the outer
 /// border), shows the cyan `U+EA68` branch codicon on boxed themes, renders
 /// and hit-tests the refresh pill only inside a repo, and keeps pills clear
@@ -578,8 +576,9 @@ fn header_row_title_branch_glyph_and_refresh_pill() {
     );
 
     // Branch row carries cod-source-control (U+EA68) in cyan, never U+EB14/U+EA84.
+    // It is the header's next row: the panel gives its blank rows to the list.
     let inner = p.last_inner;
-    let branch_y = inner.y + 2;
+    let branch_y = inner.y + 1;
     let glyph_x = (inner.x..inner.right())
         .find(|&x| buf[(x, branch_y)].symbol() == "\u{ea68}")
         .expect("branch row must carry U+EA68");
@@ -634,11 +633,11 @@ fn header_row_title_branch_glyph_and_refresh_pill() {
     }
 }
 
-/// On boxed themes the Commit button is a 3-row rounded-corner block paired
-/// with a separate split-caret target 1 cell to its right with distinct
-/// click hit-testing.
+/// On boxed themes the Commit button is a one-row solid bar paired with a
+/// separate split-caret target 1 cell to its right, on the same row, with
+/// distinct click hit-testing.
 #[test]
-fn commit_button_layout_rounded_corners_and_split_caret() {
+fn commit_button_layout_one_row_bar_and_split_caret() {
     let cx = ViewCx {
         theme: crate::theme::Theme::BLACK,
         ..ViewCx::default()
@@ -647,22 +646,34 @@ fn commit_button_layout_rounded_corners_and_split_caret() {
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     let buf = render_panel(&mut p, &cx, 60, 20);
     let b = p.last_button_area;
-    assert_eq!(b.height, 3, "Commit button must be 3 rows tall");
+    assert_eq!(
+        b.height, 1,
+        "the Commit button is one row: the change list is why the panel is open"
+    );
     assert!(b.width >= 20, "Commit button must be near-full-width");
-
-    assert_eq!(buf[(b.x, b.y)].symbol(), "╭");
-    assert_eq!(buf[(b.right() - 1, b.y)].symbol(), "╮");
-    assert_eq!(buf[(b.x, b.bottom() - 1)].symbol(), "╰");
-    assert_eq!(buf[(b.right() - 1, b.bottom() - 1)].symbol(), "╯");
+    // One row tall: there is no top and bottom row to arc, so the bar is one
+    // flat fill with the label on it.
+    let (blue, _white) = primary_button_colors(cx.theme, cx.theme.gradient());
+    for x in b.left()..b.right() {
+        assert_eq!(buf[(x, b.y)].bg, blue, "solid bar at {x}");
+    }
+    let label: String = (b.left()..b.right())
+        .map(|x| buf[(x, b.y)].symbol())
+        .collect();
+    assert!(label.contains("Commit"), "{label:?}");
 
     let c = p.last_commit_caret_area;
     assert!(c.width > 0, "split caret must paint alongside Commit");
-    assert_eq!(c.x, b.x + b.width + 1, "1-cell gap before split caret");
-    let caret_mid = (c.x + c.width / 2, c.y + 1);
+    assert_eq!(
+        (c.x, c.y, c.height),
+        (b.x + b.width + 1, b.y, 1),
+        "1-cell gap before the split caret, on the button's own row"
+    );
+    assert_eq!(buf[(c.x + 1, c.y)].symbol(), "▾", "the chevron centres");
+    let caret_mid = (c.x + c.width / 2, c.y);
     assert!(!p.click_button(caret_mid.0, caret_mid.1));
     assert!(p.click_commit_caret(caret_mid.0, caret_mid.1));
 }
-
 /// `CommitMenuItem` labels inline the default branch where needed and every
 /// item maps to its verified Nerd Fonts codicon glyph.
 #[test]
@@ -699,9 +710,10 @@ fn commit_menu_items_labels_and_codicons() {
     }
 }
 
-/// Croft Loch renders the commit box as a raised hairline well (rim at rest,
-/// accent when focused, no line-box glyphs) and fits "Message" plus the
-/// longest whole key hint across every sidebar width.
+/// Croft Loch renders the commit field as a one-row raised band with the
+/// well's hairline side bars (rim at rest, accent when focused, no line-box
+/// glyphs) and fits "Message" plus the longest whole key hint across every
+/// sidebar width.
 #[test]
 fn croft_loch_commit_field_and_placeholder_tiers() {
     let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
@@ -713,35 +725,30 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     let buf = render_panel(&mut p, &cx, 40, 30);
     let r = p.last_input_area;
-    assert_eq!(r.height, 3);
-    assert_eq!(buf[(r.x + 3, r.y)].symbol(), "\u{2581}", "top edge");
-    assert_eq!(buf[(r.x + 3, r.y)].fg, t.rim(), "the rim at rest");
-    assert_eq!(buf[(r.x, r.y + 1)].symbol(), "\u{2595}", "left edge");
-    assert_eq!(buf[(r.right() - 1, r.y + 1)].symbol(), "\u{258f}");
-    assert_eq!(buf[(r.x + 3, r.bottom() - 1)].symbol(), "\u{2594}");
-    assert_eq!(buf[(r.x + 3, r.y + 1)].bg, t.raised(), "a raised well");
-    let row: String = (r.x..r.right())
-        .map(|x| buf[(x, r.y + 1)].symbol())
-        .collect();
+    assert_eq!(r.height, 1, "one message line is one row");
+    assert_eq!(buf[(r.x, r.y)].symbol(), "\u{2595}", "left bar");
+    assert_eq!(buf[(r.x, r.y)].fg, t.rim(), "the rim at rest");
+    assert_eq!(buf[(r.right() - 1, r.y)].symbol(), "\u{258f}", "right bar");
+    assert_eq!(buf[(r.x + 2, r.y)].bg, t.raised(), "a raised face");
+    let row: String = (r.x..r.right()).map(|x| buf[(x, r.y)].symbol()).collect();
     assert!(
         row.contains("Message") && row.contains("\u{23ce} commit"),
         "{row:?}"
     );
-    assert_eq!(buf[(r.x + 2, r.y + 1)].fg, t.muted());
+    assert_eq!(buf[(r.x + 2, r.y)].fg, t.muted());
     let hint_x = r.x + row.chars().position(|c| c == '\u{23ce}').unwrap() as u16;
-    assert_eq!(buf[(hint_x, r.y + 1)].fg, t.faint(), "the hint is faint");
-    for y in r.top()..r.bottom() {
-        for x in r.left()..r.right() {
-            assert!(
-                !"\u{256d}\u{256e}\u{2570}\u{256f}\u{2500}\u{2502}".contains(buf[(x, y)].symbol()),
-                "a line-box glyph at ({x},{y})"
-            );
-        }
+    assert_eq!(buf[(hint_x, r.y)].fg, t.faint(), "the hint is faint");
+    for x in r.left()..r.right() {
+        assert!(
+            !"\u{256d}\u{256e}\u{2570}\u{256f}\u{2500}\u{2502}".contains(buf[(x, r.y)].symbol()),
+            "a line-box glyph at ({x},{})",
+            r.y
+        );
     }
     cx.focused = true;
     let buf = render_panel(&mut p, &cx, 40, 30);
-    assert_eq!(buf[(r.x + 3, r.y)].fg, t.accent(), "the accent with focus");
-    assert_eq!(p.cursor_screen_pos(true), Some((r.x + 2, r.y + 1)));
+    assert_eq!(buf[(r.x, r.y)].fg, t.accent(), "the accent with focus");
+    assert_eq!(p.cursor_screen_pos(true), Some((r.x + 2, r.y)));
 
     // Width sweep: every placeholder tier renders whole with a 3-cell gap.
     let hints = [
@@ -759,7 +766,7 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
         let buf = render_panel(&mut p, &unfocused, width, 30);
         let r = p.last_input_area;
         let text: String = (r.x + 2..r.right() - 2)
-            .map(|x| buf[(x, r.y + 1)].symbol())
+            .map(|x| buf[(x, r.y)].symbol())
             .collect();
         let rest = text
             .strip_prefix("Message")
@@ -784,10 +791,10 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
     }
     assert!(seen.iter().all(|s| *s), "every tier is exercised: {seen:?}");
 }
-
-/// Croft Loch draws both the split Commit button (on chrome) and the empty-state
-/// Initialize Repository button (on the raised card) as one-row half-block-capped
-/// teal pills whose face lifts on hover while keeping the 3-row click targets.
+/// Croft Loch draws both the split Commit button (on chrome, one row tall)
+/// and the empty-state Initialize Repository button (on the raised card,
+/// three rows of target) as one-row half-block-capped teal pills whose face
+/// lifts on hover.
 #[test]
 fn croft_loch_split_commit_and_initialize_pills() {
     let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
@@ -799,16 +806,21 @@ fn croft_loch_split_commit_and_initialize_pills() {
     };
     let mut p = SourceControlPanel::new();
     p.set_status(dummy_status_with_branch("main"), Vec::new());
+
     let buf = render_panel(&mut p, &cx, 40, 30);
     let (m, c) = (p.last_button_area, p.last_commit_caret_area);
-    assert_eq!((m.height, c.x), (3, m.x + m.width + 1));
-    let face_y = m.y + 1;
-    for y in [m.y, m.bottom() - 1] {
-        for x in m.x..c.right() {
-            assert_eq!(buf[(x, y)].symbol(), " ");
-            assert_eq!(buf[(x, y)].bg, t.chrome());
-        }
-    }
+    assert_eq!((m.height, c.height, c.x), (1, 1, m.x + m.width + 1));
+    let face_y = m.y;
+    assert_eq!(
+        m.bottom(),
+        m.y + 1,
+        "the click target is the face row alone"
+    );
+    assert_ne!(
+        buf[(m.x + 1, m.y - 1)].bg,
+        teal,
+        "the row above the pill is the field, not the button"
+    );
     assert_eq!(
         (
             buf[(m.x, face_y)].symbol(),
@@ -843,14 +855,17 @@ fn croft_loch_split_commit_and_initialize_pills() {
     let buf = render_panel(&mut p, &cx, 40, 30);
     assert_ne!(buf[(m.x + 1, face_y)].bg, teal, "hovered half lifts");
     assert_eq!(buf[(c.x + 1, face_y)].bg, teal, "other half stays");
-    assert_eq!(buf[(m.x + 1, m.y)].bg, t.chrome(), "only face lifts");
+    assert_eq!(
+        buf[(m.x + 1, m.y - 1)].bg,
+        t.chrome(),
+        "the blank row above the pill stays chrome"
+    );
 
     cx.pointer = Some((c.x + 1, c.bottom() - 1));
     let buf = render_panel(&mut p, &cx, 40, 30);
     assert_eq!(buf[(m.x + 1, face_y)].bg, teal);
     assert_ne!(buf[(c.x, face_y)].bg, teal, "caret half lifts");
     assert_eq!(buf[(m.right(), face_y)].bg, buf[(c.x, face_y)].bg);
-
     // Empty-state Initialize Repository pill on the raised card.
     cx.pointer = None;
     let mut init = SourceControlPanel::new();
@@ -926,7 +941,7 @@ fn croft_loch_change_list_and_repository_rows() {
     assert_eq!(buf[(list.x + 2, list.y - 1)].symbol(), "\u{2581}");
     assert_eq!(buf[(list.x + 2, list.y - 1)].fg, t.hairline());
 
-    let branch_y = p.last_inner.y + 2;
+    let branch_y = p.last_inner.y + 1;
     let glyph = (0..40)
         .find(|&x| buf[(x, branch_y)].symbol() == "\u{ea68}")
         .unwrap();

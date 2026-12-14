@@ -258,14 +258,15 @@ impl SourceControlPanel {
     /// visible inner width of the input box. The render path paints
     /// message line `n` at `input_inner.x + 1` on `input_inner.y + n`
     /// (less the scrolled-off lines and columns), so the caret sits at
-    /// column `input_box.x + 2 + col`, row `input_box.y + 1 + line`
-    /// (rounded border occupies one cell on each side).
+    /// column `input_box.x + 2 + col`, row `input_box.y + line` — the field
+    /// is one row of text per message line, with a rim cell on each side and
+    /// no border row above it to step over.
     pub fn cursor_screen_pos(&self, focused: bool) -> Option<(u16, u16)> {
         if !focused || self.keys != KeyStop::Message {
             return None;
         }
         let r = self.last_input_area;
-        if r.width < 3 || r.height < 3 {
+        if r.width < 3 || r.height == 0 {
             return None;
         }
         let (line, col) = self.caret_line_col();
@@ -275,9 +276,9 @@ impl SourceControlPanel {
             return None;
         }
         let row = line.checked_sub(self.message_line_scroll)? as u16;
-        if row + 2 >= r.height {
+        if row >= r.height {
             return None;
         }
-        Some((r.x + 2 + cursor_col, r.y + 1 + row))
+        Some((r.x + 2 + cursor_col, r.y + row))
     }
 }

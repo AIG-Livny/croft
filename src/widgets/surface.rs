@@ -484,37 +484,6 @@ pub fn paint_section_header(
     buf.set_line(row.x, row.y, &Line::from(spans), row.width);
 }
 
-/// A text field on a `surfaces` theme: `rect`'s inner cells on the raised
-/// tone, ringed by a one-eighth-block outline in `edge` that hugs them from
-/// the frame cells around (`▁` above, `▔` below, `▕` and `▏` at the sides),
-/// so the field reads as a recessed well with a crisp edge rather than a
-/// line box. The corners stay blank: at an eighth of a cell the missing
-/// corner pixel is not visible. The inner rect is a bordered block's, so
-/// text and caret land exactly where they would inside a line box.
-pub fn paint_field(buf: &mut Buffer, rect: Rect, t: Tones, edge: Color) {
-    if rect.width < 2 || rect.height < 2 || rect.intersection(buf.area) != rect {
-        return;
-    }
-    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
-    buf.set_style(inner, Style::default().bg(t.raised()));
-    let (right, bottom) = (rect.right() - 1, rect.bottom() - 1);
-    for x in rect.x..=right {
-        let corner = x == rect.x || x == right;
-        for (y, glyph) in [(rect.y, "\u{2581}"), (bottom, "\u{2594}")] {
-            let cell = &mut buf[(x, y)];
-            cell.set_symbol(if corner { " " } else { glyph });
-            cell.set_fg(edge);
-        }
-    }
-    for y in inner.top()..inner.bottom() {
-        for (x, glyph) in [(rect.x, "\u{2595}"), (right, "\u{258f}")] {
-            let cell = &mut buf[(x, y)];
-            cell.set_symbol(glyph);
-            cell.set_fg(edge);
-        }
-    }
-}
-
 /// A button's face on a `surfaces` theme: one row, `area`'s middle (the row
 /// its label sits on), filled with `fill` and ended by half-block caps (`▐`
 /// on the left, `▌` on the right) on the ends that are `round`, so it reads
@@ -561,6 +530,27 @@ pub fn paint_soft_button(
             .set_fg(fill);
     }
     face
+}
+
+/// A text field on a `surfaces` theme that has no rows to spare: `rect`'s
+/// inner cells on the raised tone, rimmed by the eighth-block side bars
+/// (`▕` and `▏`) alone — a field one row tall has no top and bottom edge to
+/// draw, and the side bars are what still read it as a field rather than a
+/// line of text. The frame cells beyond them are left untouched, so the
+/// field wears the surface it sits on.
+pub fn paint_field_line(buf: &mut Buffer, rect: Rect, t: Tones, edge: Color) {
+    if rect.width < 2 || rect.height == 0 || rect.intersection(buf.area) != rect {
+        return;
+    }
+    let inner = Rect::new(rect.x + 1, rect.y, rect.width - 2, rect.height);
+    buf.set_style(inner, Style::default().bg(t.raised()));
+    for y in rect.top()..rect.bottom() {
+        for (x, glyph) in [(rect.x, "\u{2595}"), (rect.right() - 1, "\u{258f}")] {
+            let cell = &mut buf[(x, y)];
+            cell.set_symbol(glyph);
+            cell.set_fg(edge);
+        }
+    }
 }
 
 /// The block a pane renders under a `surfaces` theme: the same one-cell
@@ -1449,22 +1439,30 @@ mod tests {
         assert_eq!(hovered[(20, 0)].bg, t.chrome(), "the padding stays chrome");
     }
 
-    /// Surface controls draw a recessed eighth-block text field and a one-row
-    /// half-block-capped pill button leaving surrounding rows untouched.
+    /// Surface controls draw a text field of eighth-block side bars with a
+    /// raised face, and a one-row half-block-capped pill button leaving
+    /// surrounding rows untouched.
     #[test]
     fn field_and_soft_button_paint_surfaces_chrome() {
         let t = tones(loch()).unwrap();
-        let mut field = Buffer::empty(Rect::new(0, 0, 6, 3));
+        let mut field = Buffer::empty(Rect::new(0, 0, 6, 1));
         let farea = field.area;
-        paint_field(&mut field, farea, t, t.rim());
-        let rows: Vec<String> = (0..3)
+        paint_field_line(&mut field, farea, t, t.rim());
+        let rows: Vec<String> = (0..1)
             .map(|y| (0..6).map(|x| field[(x, y)].symbol()).collect())
             .collect();
-        assert_eq!(rows[0], " \u{2581}\u{2581}\u{2581}\u{2581} ");
-        assert_eq!(rows[1], "\u{2595}    \u{258f}");
-        assert_eq!(rows[2], " \u{2594}\u{2594}\u{2594}\u{2594} ");
-        assert_eq!(field[(2, 1)].bg, t.raised());
-        assert_eq!(field[(0, 1)].fg, t.rim());
+        assert_eq!(rows, ["\u{2595}    \u{258f}"]);
+        assert_eq!(field[(2, 0)].bg, t.raised());
+        assert_eq!(field[(0, 0)].fg, t.rim());
+        let mut tall = Buffer::empty(Rect::new(0, 0, 6, 2));
+        let tarea = tall.area;
+        paint_field_line(&mut tall, tarea, t, t.rim());
+        assert_eq!(
+            tall[(0, 1)].symbol(),
+            "\u{2595}",
+            "every row wears the bars"
+        );
+        assert_eq!(tall[(2, 1)].bg, t.raised());
 
         let fill = Color::Rgb(0x0e, 0x7e, 0x76);
         let barea = Rect::new(0, 0, 5, 3);

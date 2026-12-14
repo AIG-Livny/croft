@@ -2311,13 +2311,16 @@ fn short_terminal_scrolls_actions_menu_and_commit_dropdown_to_keyboard_row() {
     assert!(app.scm_menu_layout().and_then(|l| l.top.row(0)).is_some());
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
+    // One row shorter than the block used to cost: the commit dropdown now
+    // has the rows the compact header block gave back, so the terminal that
+    // still forces it to scroll is shorter by that much.
     app.open_commit_actions_menu_from_keyboard();
-    draw(&mut app, 120, 18);
+    draw(&mut app, 120, 12);
     let layout = app.scm_menu_layout().expect("the dropdown is drawn");
     assert!(layout.top.shown() < layout.rows.len());
     press(&mut app, KeyCode::End, KeyModifiers::NONE);
     assert!(scm_menu_cursor(&app).starts_with("View Changes vs "));
-    let buf = draw_buffer(&mut app, 120, 18);
+    let buf = draw_buffer(&mut app, 120, 12);
     let selected = app.context_menu.as_ref().unwrap().selected;
     let row = app
         .scm_menu_layout()
@@ -3402,7 +3405,7 @@ fn commit_box_editing_multiline_home_end_caret_and_commit_keys() {
         .cursor_screen_pos(true)
         .expect("focused SC panel exposes a caret cell");
     let r = app.source_control.last_input_area;
-    assert!(cx >= r.x + 2 && cx < r.x + r.width - 1 && cy == r.y + 1);
+    assert!(cx >= r.x + 2 && cx < r.x + r.width - 1 && cy == r.y);
     assert_eq!(cx, r.x + 2 + 3);
     app.source_control.message.clear();
     app.source_control.message_cursor = 0;
@@ -8967,7 +8970,7 @@ fn repositories_rows_keyboard_selection_band_and_click_focus() {
     assert_eq!(app.source_control.repo_cursor, 1);
     draw(&mut app, 120, 40);
     let input = app.source_control.last_input_area;
-    left_click(&mut app, input.x + 2, input.y + 1);
+    left_click(&mut app, input.x + 2, input.y);
     assert_eq!(app.source_control.keys, KeyStop::Message);
 }
 

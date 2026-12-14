@@ -6,13 +6,14 @@ use super::*;
 
 impl SourceControlPanel {
     /// Croft Loch's Commit split button: one pill on the middle row of its
-    /// click targets (the rows above and below stay chrome), Commit and its
-    /// dropdown caret capped only on their outer ends. The one-cell gap
-    /// between the two click targets carries a thin darker seam at its left
-    /// edge and belongs to the caret half's face, so it reads as one button
-    /// with a second action rather than two blocks, and the chevron centres
-    /// in the face right of the seam. Each half lifts on its own under the
-    /// pointer; the gap lifts with the caret it is painted as.
+    /// click targets — a one-row target is all face, a taller one keeps the
+    /// rows above and below as chrome. Commit and its dropdown caret are
+    /// capped only on their outer ends. The one-cell gap between the two
+    /// click targets carries a thin darker seam at its left edge and belongs
+    /// to the caret half's face, so it reads as one button with a second
+    /// action rather than two blocks, and the chevron centres in the face
+    /// right of the seam. Each half lifts on its own under the pointer; the
+    /// gap lifts with the caret it is painted as.
     pub(super) fn render_soft_split_button(
         &self,
         cx: &ViewCx,

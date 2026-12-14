@@ -8,22 +8,22 @@ caret: hidden
 --- symbols
 00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕  main.rs ✕                                                                     |
 01|   ▏SOURCE CONTROL          ⋯    ▕ src ›  main.rs                                                                    |
-02|    ▏                        ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏ main                  ▏ Pull             ▕iny greeter.                                                    ⠭⠭⠁   |
+02|    ▏ main                  ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
+03|   ▏▕ Message           ⏎ co▏ Pull             ▕iny greeter.                                                    ⠭⠭⠁   |
 04|    ▏                        ▏ Push             ▕                                                                ⢻⣿⡟⠃  |
-05|▎  ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏ Clone            ▕::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
-06|   2▏▕ Message           ⏎ co▏ Checkout to      ▕                                                                ⡠⠛⠛⠛⠛⠛|
-07|   ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▏ Fetch            ▕ to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
-08|    ▏                        ─────────────────────uct Greeting<'a> {                                              ⠊⠉⠁   |
-09|   ▏                        ▏ Commit          ›▕e: &'a str,                                                           |
-10|    ▏▐         Commit       ▏ Changes         ›▕ited: bool,                                                           |
+05|▎  ▏▐         Commit       ▏ Clone            ▕::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
+06|   2▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏ Checkout to      ▕                                                                ⡠⠛⠛⠛⠛⠛|
+07|   ▏ STAGED CHANGES   1   +▏ Fetch            ▕ to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
+08|    ▏  greeting.rs src      ─────────────────────uct Greeting<'a> {                                              ⠊⠉⠁   |
+09|   ▏ CHANGES   1   +2      ▏ Commit          ›▕e: &'a str,                                                           |
+10|    ▏  README.md            ▏ Changes         ›▕ited: bool,                                                           |
 11|   ▏                        ▏ Pull, Push      ›▕                                                                      |
 12|    ▏                        ▏ Branch          ›▕                                                                      |
-13|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏ Remote          ›▕t::Display for Greeting<'_> {                                         |
-14|    ▏ STAGED CHANGES   1   +▏ Stash           ›▕fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|    ▏  greeting.rs src      ▏ Tags            ›▕ let mark = if self.excited { '!' } else { '.' };                     |
-16|    ▏ CHANGES   1   +2      ───────────────────── write!(f, "Hello, {}{mark}", self.name)                              |
-17|    ▏  README.md            ▏ Show Git Output  ▕                                                                      |
+13|   ▏                        ▏ Remote          ›▕t::Display for Greeting<'_> {                                         |
+14|    ▏                        ▏ Stash           ›▕fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
+15|    ▏                        ▏ Tags            ›▕ let mark = if self.excited { '!' } else { '.' };                     |
+16|    ▏                        ───────────────────── write!(f, "Hello, {}{mark}", self.name)                              |
+17|    ▏                        ▏ Show Git Output  ▕                                                                      |
 18|    ▏                        ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                                      |
 19|    ▏                              ▕   17                                                                               |
 20|    ▏                              ▕   18  fn main() {                                                                  |
@@ -54,30 +54,30 @@ r00 c118 icon U+EBEB
 r01 c002 icon U+EAF0
 r01 c032 icon U+EB37
 r01 c043 icon U+E7A8
+r02 c005 icon U+EA68
 r03 c002 icon U+EA6D
-r03 c005 icon U+EA68
 r03 c030 icon U+EAC2
 r04 c030 icon U+EAC3
 r05 c002 icon U+EA68
+r05 c014 icon U+EAB2
 r05 c030 icon U+EB3E
 r06 c030 icon U+EA96
 r07 c002 icon U+EB91
+r07 c005 icon U+EAB4
 r07 c030 icon U+EC1D
+r08 c006 icon U+E7A8
 r09 c002 icon U+EB39
+r09 c005 icon U+EAB4
 r09 c030 icon U+EAB2
-r10 c014 icon U+EAB2
+r10 c006 icon U+F48A
 r10 c030 icon U+EA60
 r11 c002 icon U+EAE6
 r11 c030 icon U+EA77
 r12 c030 icon U+EA96
 r13 c002 icon U+EA79
 r13 c030 icon U+EAAD
-r14 c005 icon U+EAB4
 r14 c030 icon U+EA98
-r15 c006 icon U+E7A8
 r15 c030 icon U+EA66
-r16 c005 icon U+EAB4
-r17 c006 icon U+F48A
 r17 c030 icon U+EB9D
 r25 c117 icon U+EAB7
 r34 c002 icon U+EB05
@@ -141,7 +141,9 @@ r01 c045-051 fg=#d8dbdb bg=#000000
 r01 c052-119 fg=reset bg=#000000
 r02 c000-003 fg=reset bg=#0e1011
 r02 c004-004 fg=#23282a bg=#0e1011
-r02 c005-028 fg=reset bg=#0e1011
+r02 c005-006 fg=#7d8786 bg=#0e1011
+r02 c007-010 fg=#d8dbdb bg=#0e1011 mod=BOLD
+r02 c011-028 fg=reset bg=#0e1011
 r02 c029-029 fg=#4fb1a6 bg=#151819
 r02 c030-030 fg=#4daba0 bg=#151819
 r02 c031-031 fg=#479b92 bg=#151819
@@ -157,9 +159,11 @@ r03 c000-001 fg=reset bg=#0e1011
 r03 c002-002 fg=#7d8786 bg=#0e1011
 r03 c003-003 fg=reset bg=#0e1011
 r03 c004-004 fg=#23282a bg=#0e1011
-r03 c005-006 fg=#7d8786 bg=#0e1011
-r03 c007-010 fg=#d8dbdb bg=#0e1011 mod=BOLD
-r03 c011-028 fg=reset bg=#0e1011
+r03 c005-005 fg=#4fb1a6 bg=#0e1011
+r03 c006-006 fg=reset bg=#151819
+r03 c007-013 fg=#7d8786 bg=#151819 mod=ITALIC
+r03 c014-024 fg=reset bg=#151819
+r03 c025-028 fg=#414646 bg=#151819
 r03 c029-029 fg=#151819 bg=#151819
 r03 c030-030 fg=#d8dbdb bg=#222526
 r03 c031-031 fg=reset bg=#222526
@@ -193,7 +197,10 @@ r05 c001-001 fg=reset bg=#0e1011
 r05 c002-002 fg=#f2f3f3 bg=#0e1011
 r05 c003-003 fg=reset bg=#0e1011
 r05 c004-004 fg=#23282a bg=#0e1011
-r05 c005-028 fg=#4fb1a6 bg=#0e1011
+r05 c005-005 fg=#0e7e76 bg=#0e1011
+r05 c006-013 fg=reset bg=#0e7e76
+r05 c014-021 fg=#f2f3f3 bg=#0e7e76 mod=BOLD
+r05 c022-028 fg=reset bg=#0e7e76
 r05 c029-029 fg=#151819 bg=#151819
 r05 c030-030 fg=#7d8786 bg=#151819
 r05 c031-031 fg=reset bg=#151819
@@ -211,12 +218,7 @@ r05 c118-118 fg=#c3a6f2 bg=#1d1e20
 r05 c119-119 fg=#d3d9d8 bg=#1d1e20
 r06 c000-002 fg=reset bg=#0e1011
 r06 c003-003 fg=#8dccc5 bg=#1c3332
-r06 c004-004 fg=#23282a bg=#0e1011
-r06 c005-005 fg=#4fb1a6 bg=#0e1011
-r06 c006-006 fg=reset bg=#151819
-r06 c007-013 fg=#7d8786 bg=#151819 mod=ITALIC
-r06 c014-024 fg=reset bg=#151819
-r06 c025-028 fg=#414646 bg=#151819
+r06 c004-028 fg=#23282a bg=#0e1011
 r06 c029-029 fg=#151819 bg=#151819
 r06 c030-030 fg=#7d8786 bg=#151819
 r06 c031-031 fg=reset bg=#151819
@@ -237,7 +239,12 @@ r07 c000-001 fg=reset bg=#0e1011
 r07 c002-002 fg=#7d8786 bg=#0e1011
 r07 c003-003 fg=reset bg=#0e1011
 r07 c004-004 fg=#23282a bg=#0e1011
-r07 c005-028 fg=#4fb1a6 bg=#0e1011
+r07 c005-006 fg=#7d8786 bg=#0e1011
+r07 c007-020 fg=#d8dbdb bg=#0e1011 mod=BOLD
+r07 c021-022 fg=reset bg=#0e1011
+r07 c023-025 fg=#7d8786 bg=#222425
+r07 c026-027 fg=reset bg=#0e1011
+r07 c028-028 fg=#a3be8c bg=#0e1011 mod=BOLD
 r07 c029-029 fg=#151819 bg=#151819
 r07 c030-030 fg=#7d8786 bg=#151819
 r07 c031-031 fg=reset bg=#151819
@@ -256,7 +263,12 @@ r07 c118-118 fg=#7cc4e8 bg=#1d1e20
 r07 c119-119 fg=#a9d18e bg=#1d1e20
 r08 c000-003 fg=reset bg=#0e1011
 r08 c004-004 fg=#23282a bg=#0e1011
-r08 c005-028 fg=reset bg=#0e1011
+r08 c005-005 fg=reset bg=#0e1011
+r08 c006-006 fg=#dea584 bg=#0e1011
+r08 c007-007 fg=reset bg=#0e1011
+r08 c008-018 fg=#d8dbdb bg=#0e1011
+r08 c019-022 fg=#7d8786 bg=#0e1011
+r08 c023-028 fg=reset bg=#0e1011
 r08 c029-049 fg=#2f3132 bg=#151819
 r08 c050-050 fg=#584b6d bg=#000000 mod=BOLD
 r08 c051-052 fg=#c3a6f2 bg=#000000 mod=BOLD
@@ -276,7 +288,13 @@ r09 c000-001 fg=reset bg=#0e1011
 r09 c002-002 fg=#7d8786 bg=#0e1011
 r09 c003-003 fg=reset bg=#0e1011
 r09 c004-004 fg=#23282a bg=#0e1011
-r09 c005-028 fg=reset bg=#0e1011
+r09 c005-006 fg=#7d8786 bg=#0e1011
+r09 c007-013 fg=#d8dbdb bg=#0e1011 mod=BOLD
+r09 c014-015 fg=reset bg=#0e1011
+r09 c016-018 fg=#7d8786 bg=#222425
+r09 c019-020 fg=reset bg=#0e1011
+r09 c021-022 fg=#a3be8c bg=#0e1011 mod=BOLD
+r09 c023-028 fg=reset bg=#0e1011
 r09 c029-029 fg=#151819 bg=#151819
 r09 c030-030 fg=#7d8786 bg=#151819
 r09 c031-031 fg=reset bg=#151819
@@ -295,10 +313,11 @@ r09 c112-112 fg=reset bg=#23282a
 r09 c113-119 fg=reset bg=#000000
 r10 c000-003 fg=reset bg=#0e1011
 r10 c004-004 fg=#23282a bg=#0e1011
-r10 c005-005 fg=#0e7e76 bg=#0e1011
-r10 c006-013 fg=reset bg=#0e7e76
-r10 c014-021 fg=#f2f3f3 bg=#0e7e76 mod=BOLD
-r10 c022-028 fg=reset bg=#0e7e76
+r10 c005-005 fg=reset bg=#0e1011
+r10 c006-006 fg=#519aba bg=#0e1011
+r10 c007-007 fg=reset bg=#0e1011
+r10 c008-016 fg=#d8dbdb bg=#0e1011
+r10 c017-028 fg=reset bg=#0e1011
 r10 c029-029 fg=#151819 bg=#151819
 r10 c030-030 fg=#7d8786 bg=#151819
 r10 c031-031 fg=reset bg=#151819
@@ -347,7 +366,8 @@ r12 c113-119 fg=reset bg=#000000
 r13 c000-001 fg=reset bg=#0e1011
 r13 c002-002 fg=#7d8786 bg=#0e1011
 r13 c003-003 fg=reset bg=#0e1011
-r13 c004-028 fg=#23282a bg=#0e1011
+r13 c004-004 fg=#23282a bg=#0e1011
+r13 c005-028 fg=reset bg=#0e1011
 r13 c029-029 fg=#151819 bg=#151819
 r13 c030-030 fg=#7d8786 bg=#151819
 r13 c031-031 fg=reset bg=#151819
@@ -371,12 +391,7 @@ r13 c112-112 fg=reset bg=#23282a
 r13 c113-119 fg=reset bg=#000000
 r14 c000-003 fg=reset bg=#0e1011
 r14 c004-004 fg=#23282a bg=#0e1011
-r14 c005-006 fg=#7d8786 bg=#0e1011
-r14 c007-020 fg=#d8dbdb bg=#0e1011 mod=BOLD
-r14 c021-022 fg=reset bg=#0e1011
-r14 c023-025 fg=#7d8786 bg=#222425
-r14 c026-027 fg=reset bg=#0e1011
-r14 c028-028 fg=#a3be8c bg=#0e1011 mod=BOLD
+r14 c005-028 fg=reset bg=#0e1011
 r14 c029-029 fg=#151819 bg=#151819
 r14 c030-030 fg=#7d8786 bg=#151819
 r14 c031-031 fg=reset bg=#151819
@@ -412,12 +427,7 @@ r14 c112-112 fg=reset bg=#23282a
 r14 c113-119 fg=reset bg=#000000
 r15 c000-003 fg=reset bg=#0e1011
 r15 c004-004 fg=#23282a bg=#0e1011
-r15 c005-005 fg=reset bg=#0e1011
-r15 c006-006 fg=#dea584 bg=#0e1011
-r15 c007-007 fg=reset bg=#0e1011
-r15 c008-018 fg=#d8dbdb bg=#0e1011
-r15 c019-022 fg=#7d8786 bg=#0e1011
-r15 c023-028 fg=reset bg=#0e1011
+r15 c005-028 fg=reset bg=#0e1011
 r15 c029-029 fg=#151819 bg=#151819
 r15 c030-030 fg=#7d8786 bg=#151819
 r15 c031-031 fg=reset bg=#151819
@@ -453,13 +463,7 @@ r15 c112-112 fg=reset bg=#23282a
 r15 c113-119 fg=reset bg=#000000
 r16 c000-003 fg=reset bg=#0e1011
 r16 c004-004 fg=#23282a bg=#0e1011
-r16 c005-006 fg=#7d8786 bg=#0e1011
-r16 c007-013 fg=#d8dbdb bg=#0e1011 mod=BOLD
-r16 c014-015 fg=reset bg=#0e1011
-r16 c016-018 fg=#7d8786 bg=#222425
-r16 c019-020 fg=reset bg=#0e1011
-r16 c021-022 fg=#a3be8c bg=#0e1011 mod=BOLD
-r16 c023-028 fg=reset bg=#0e1011
+r16 c005-028 fg=reset bg=#0e1011
 r16 c029-049 fg=#2f3132 bg=#151819
 r16 c050-050 fg=#5f6261 bg=#000000
 r16 c051-056 fg=#7cc4e8 bg=#000000
@@ -476,11 +480,7 @@ r16 c112-112 fg=reset bg=#23282a
 r16 c113-119 fg=reset bg=#000000
 r17 c000-003 fg=reset bg=#0e1011
 r17 c004-004 fg=#23282a bg=#0e1011
-r17 c005-005 fg=reset bg=#0e1011
-r17 c006-006 fg=#519aba bg=#0e1011
-r17 c007-007 fg=reset bg=#0e1011
-r17 c008-016 fg=#d8dbdb bg=#0e1011
-r17 c017-028 fg=reset bg=#0e1011
+r17 c005-028 fg=reset bg=#0e1011
 r17 c029-029 fg=#151819 bg=#151819
 r17 c030-030 fg=#7d8786 bg=#151819
 r17 c031-031 fg=reset bg=#151819
